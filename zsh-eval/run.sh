@@ -22,10 +22,16 @@ box() { # box CPUS [docker options] -- command
 }
 build() { # build SOURCE_DIR NAME
   need_space
-  box "$CPUS" -v "$1:/src:ro" -v "$CABAL:/root/.cabal" -v "$WORK:/work" -w /src -- bash -ec "
+  # cabal update must not run in the read-only source directory
+  box "$CPUS" -v "$1:/src:ro" -v "$CABAL:/root/.cabal" -v "$WORK:/work" -w /work -- bash -ec "
     cabal update > /work/out/cabal-update-$2.log 2>&1
+    cd /src
     cabal build --builddir=/work/dist-$2 exe:shellcheck > /work/out/build-$2.log 2>&1
-    cp \"\$(cabal list-bin --builddir=/work/dist-$2 exe:shellcheck)\" /work/bin/$2"
+    cp \"\$(cabal list-bin --builddir=/work/dist-$2 exe:shellcheck)\" /work/bin/$2" || {
+      echo "build of $2 failed:" >&2
+      tail -n 20 "$WORK/out/build-$2.log" "$WORK/out/cabal-update-$2.log" >&2 || true
+      exit 1
+    }
 }
 
 stage_fetch() { "$HERE/fetch.sh" "$WORK"; }
