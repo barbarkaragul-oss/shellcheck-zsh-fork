@@ -1747,7 +1747,12 @@ readNormalEscaped = called "escaped char" $ do
             next <- anyChar
             case escapedChar next of
                 Just name -> parseNoteAt pos WarningC 1012 $ "\\" ++ [next] ++ " is just literal '" ++ [next] ++ "' here. For " ++ name ++ ", use " ++ alternative next ++ " instead."
-                Nothing -> parseNoteAt pos InfoC 1001 $ "This \\" ++ [next] ++ " will be a regular '" ++ [next] ++ "' in this context."
+                Nothing -> do
+                    -- zsh expands =cmd to a path, and ^ negates a pattern with
+                    -- EXTENDED_GLOB, so these escapes can matter there
+                    zsh <- isZsh
+                    unless (zsh && next `elem` "=^") $
+                        parseNoteAt pos InfoC 1001 $ "This \\" ++ [next] ++ " will be a regular '" ++ [next] ++ "' in this context."
             return [next]
   where
     alternative 'n' = "a quoted, literal line feed"
@@ -1762,6 +1767,10 @@ readNormalEscaped = called "escaped char" $ do
         void linefeed <|> eof
         parseProblemAt pos ErrorC 1101 "Delete trailing spaces after \\ to break line (or use quotes for literal space)."
 
+
+prop_readZshEscapes1 = isOk readScript "#!/bin/zsh\nprint -r -- \\== x=\\=ls a\\^b"
+prop_readZshEscapes2 = isWarning readScript "#!/bin/bash\nprint -r -- a\\^b"
+prop_readZshEscapes3 = isWarning readScript "#!/bin/zsh\nprint -r -- a\\:b"
 
 prop_readExtglob1 = isOk readExtglob "!(*.mp3)"
 prop_readExtglob2 = isOk readExtglob "!(*.mp3|*.wmv)"

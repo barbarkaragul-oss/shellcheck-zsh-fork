@@ -303,15 +303,20 @@ zshCompletionVariables = [
     "_comp_command2", "_comps", "_services", "_patcomps", "_postpatcomps",
     "_compautos", "_comp_dumpfile", "_comp_options", "_comp_setup", "_lastcomp",
     -- set by _main_complete for _options_set and _options_unset
-    "_options_set", "_options_unset"
+    "_options_set", "_options_unset",
+    -- set by _main_complete and _approximate for the completers
+    "_matcher_num", "_matchers", "_matcher", "_comp_correct"
   ]
 
 -- Globals created by functions shipped with zsh: `autoload -U colors && colors`
 -- and `promptinit`. vcs_info sets vcs_info_msg_0_ .. vcs_info_msg_N_ (N from the
 -- max-exports style, default 2): match the pattern vcs_info_msg_[0-9]+_ instead of listing.
+-- promptinit also reads prompt_opts after a theme's setup function, and vcs_info
+-- hands hook_com to its hook functions and reads it back.
 zshBundledFunctionVariables = [
     "color", "colour", "fg", "fg_bold", "fg_no_bold", "bg", "bg_bold", "bg_no_bold",
-    "reset_color", "bold_color", "prompt_theme", "prompt_themes", "prompt_newline"
+    "reset_color", "bold_color", "prompt_theme", "prompt_themes", "prompt_newline",
+    "prompt_opts", "hook_com"
   ]
 
 -- Arrays (normal, not associative) among all zsh names above, from ${(t)name}.
@@ -328,7 +333,7 @@ zshArrayVariables = [
     "zshaddhistory_functions", "zshexit_functions", "killring", "region_highlight",
     "words", "redirections", "context", "state", "state_descr", "line",
     "_comp_priv_prefix", "compprefuncs", "comppostfuncs", "_comp_options",
-    "prompt_theme", "prompt_themes"
+    "prompt_theme", "prompt_themes", "prompt_opts", "_matchers"
   ]
 
 -- Associative arrays among the names above: their subscripts are string keys,
@@ -341,7 +346,7 @@ zshAssociativeArrays = [
     "usergroups", "widgets", "termcap", "terminfo", "sysparams", "langinfo", "mapfile",
     "registers", "compstate", "opt_args", "val_args", "_comp_caller_options", "_comps",
     "_services", "_patcomps", "_postpatcomps", "_compautos", "_lastcomp", "color",
-    "colour", "fg", "fg_bold", "fg_no_bold", "bg", "bg_bold", "bg_no_bold"
+    "colour", "fg", "fg_bold", "fg_no_bold", "bg", "bg_bold", "bg_no_bold", "hook_com"
   ]
 
 -- Integer or float zsh parameters (values never contain spaces), in addition to

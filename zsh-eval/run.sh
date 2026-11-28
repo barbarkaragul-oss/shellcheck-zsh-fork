@@ -2,6 +2,7 @@
 # One command for every number: fetch pinned corpora, build, test, measure, report.
 # Usage: zsh-eval/run.sh [fetch lists build test zsh bash report]   (default: all)
 #        zsh-eval/run.sh ztst   compare with `zsh -n` (needs zsh here, and a built candidate)
+#        zsh-eval/run.sh candidate ...   rebuild only the candidate, reusing the base build
 # Environment: WORK (output directory), CABAL_CACHE, MEM (4g), CPUS (3)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/.." && pwd)
@@ -44,6 +45,11 @@ stage_build() {
     git -C "$REPO" fetch -q https://github.com/koalaman/shellcheck "$BASE"
   git -C "$REPO" archive "$BASE" | tar -x -C "$WORK/base-src"
   build "$WORK/base-src" base
+  git -C "$REPO" rev-parse HEAD > "$WORK/out/candidate.commit"
+}
+stage_candidate() {
+  [ -x "$WORK/bin/base" ] || { echo "no base build yet, run the build stage" >&2; exit 1; }
+  build "$REPO" candidate
   git -C "$REPO" rev-parse HEAD > "$WORK/out/candidate.commit"
 }
 stage_test() {

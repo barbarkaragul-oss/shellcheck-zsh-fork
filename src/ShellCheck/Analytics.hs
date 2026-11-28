@@ -1172,6 +1172,14 @@ prop_checkSingleQuotedVariables38 = verify checkSingleQuotedVariables "#!/bin/zs
 prop_checkSingleQuotedVariables39 = verify checkSingleQuotedVariables "#!/bin/bash\nPROMPT='$x'"
 prop_checkSingleQuotedVariables40 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nopts+=( '--method=[method]:method:($methods)' '-dev[use $ROOT/lib]' )"
 prop_checkSingleQuotedVariables41 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\n_arguments '1: :->cmds' '*: :($words)'"
+prop_checkSingleQuotedVariables42 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\n_regex_words commands 'command' 'add:add a file:$add_args' 'rm:remove a file'"
+prop_checkSingleQuotedVariables43 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nmy_regex_args _x -'consume ${match[1]}' ':packages:package:_pkgs $x'"
+prop_checkSingleQuotedVariables44 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\ncmds=( 'dev:specify device:$dev_args' 'help:show `foo help`' )"
+prop_checkSingleQuotedVariables45 = verify checkSingleQuotedVariables "#!/bin/zsh\nmsgs=( 'error: $x' )"
+prop_checkSingleQuotedVariables46 = verify checkSingleQuotedVariables "#!/bin/bash\nmy_regex_args -'consume ${match[1]}' ':packages:package:_pkgs $x'"
+prop_checkSingleQuotedVariables47 = verify checkSingleQuotedVariables "#!/bin/zsh\n_message 'unknown subcommand: $subcmd'"
+prop_checkSingleQuotedVariables48 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\ncompctl -s '$(zftp session)' zfsession"
+prop_checkSingleQuotedVariables49 = verify checkSingleQuotedVariables "#!/bin/zsh\necho 'add:add a file:$add_args'"
 
 
 checkSingleQuotedVariables params t@(T_SingleQuoted id s) =
@@ -1227,15 +1235,39 @@ checkSingleQuotedVariables params t@(T_SingleQuoted id s) =
     isZshPromptOrStyle = shellType params == Zsh && (
         commandName `elem` zshDeferredCommands
         || any (`isInfixOf` s) ["%{", "%F{", "%K{"]
-        || isZshCompletionSpec)
+        || isZshCompletionSpec
+        || isZshRegexSpec
+        || isZshArraySpec)
     -- zsh commands that expand their arguments later, like the ($x) in
-    -- _arguments '--opt[help]:value:($values)'
-    zshDeferredCommands = ["zstyle", "_arguments", "_values", "_alternative", "_regex_arguments", "_describe", "_call_program", "_wanted", "_requested"]
+    -- _arguments '--opt[help]:value:($values)'. Strings given to compctl -s
+    -- are expanded when completing, too.
+    zshDeferredCommands = ["zstyle", "_arguments", "_values", "_alternative", "_regex_arguments", "_regex_words", "_describe", "_call_program", "_wanted", "_requested", "compctl"]
     -- An _arguments-style spec, '--opt[help]:message:action' or '(-a -b)-c[help]',
     -- often kept in an array before being passed on
     isZshCompletionSpec =
         any (`isInfixOf` s) ["]:", ":("]
         || take 1 s `elem` ["-", "+", "(", "*", "["] && '[' `elem` s && ']' `elem` s
+    -- Pieces of _regex_arguments specs, often passed on by a wrapper function:
+    -- a guard -'code' and an action ':tag:description:action', both evaluated
+    -- while completing
+    isZshRegexSpec = isRegexGuard || s `matches` regexAction
+    regexAction = mkRegex "^:[^:]*:[^:]*:"
+    isRegexGuard =
+        case Map.lookup id parents of
+            Just (T_NormalWord _ [T_Literal _ "-", T_SingleQuoted guardId _]) -> guardId == id
+            _ -> False
+    -- Elements of an array of specs for _regex_words or _describe:
+    -- 'word:description:action', or 'word:description' whose backticks are
+    -- just text
+    isZshArraySpec = isArrayElement && (
+        s `matches` wordAction
+        || s `matches` wordDescription && '`' `elem` s && '$' `notElem` s)
+    wordAction = mkRegex "^[^:[:space:]]+:[^:]*:"
+    wordDescription = mkRegex "^[^:[:space:]]+:"
+    isArrayElement =
+        case NE.toList $ getPath parents t of
+            _ : T_NormalWord {} : T_Array {} : _ -> True
+            _ -> False
 
     -- Like `runc exec ctr sh -c 'echo $HOME'`
     isShellScriptArgument = fromMaybe False $ do
@@ -1328,6 +1360,10 @@ prop_checkNumberComparisons24 = verify checkNumberComparisons "x=$RANDOM; [ $x >
 prop_checkNumberComparisons25 = verify checkNumberComparisons "[[ $((n++)) > $x ]]"
 prop_checkNumberComparisons26 = verifyNot checkNumberComparisons "#!/bin/zsh\n[[ 1.5 -lt 2 ]]"
 prop_checkNumberComparisons27 = verify checkNumberComparisons "#!/bin/zsh\n[ 1.5 -lt 2 ]"
+prop_checkNumberComparisons28 = verifyNot checkNumberComparisons "#!/bin/zsh\n[[ CURRENT -ge 2 && compstate[nmatches] -gt 1 && '#key' -eq 3 ]]"
+prop_checkNumberComparisons29 = verify checkNumberComparisons "#!/bin/bash\n[[ CURRENT -ge 2 ]]"
+prop_checkNumberComparisons30 = verify checkNumberComparisons "#!/bin/zsh\n[[ CURENT -ge 2 ]]"
+prop_checkNumberComparisons31 = verify checkNumberComparisons "#!/bin/zsh\n[[ foo[1] -gt 1 ]]"
 
 checkNumberComparisons params (TC_Binary id typ op lhs rhs) = do
     if isNum lhs || isNum rhs
@@ -1390,10 +1426,26 @@ checkNumberComparisons params (TC_Binary id typ op lhs rhs) = do
                     --   The string is not a variable name
                     --   Any part of it is quoted
                     --   It's not a recognized variable name
-                    when (not isVar || any isQuotes (getWordParts t) || asString `notElem` assignedVariables) $
+                    when ((not isVar || any isQuotes (getWordParts t) || asString `notElem` assignedVariables)
+                            && not (isZshArithmetic t)) $
                         warn (getId t) 2309 $
                             op ++ " treats this as " ++ kind ++ ". " ++
                             "Use " ++ seqv op ++ " to compare as string (or expand explicitly with " ++ fix ++ ")."
+
+      -- Arithmetic that zsh code writes on purpose, as in completion functions:
+      -- zsh's own variables like CURRENT, subscripts like compstate[nmatches],
+      -- and '#key' for the character code of $key
+      isZshArithmetic t = shellType params == Zsh && fromMaybe False (do
+          str <- getLiteralStringExt globText t
+          return $ case break (== '[') str of
+              ('#':_, _) -> True
+              (name, "") -> name `elem` zshKnownVariables
+              (name, '[':rest) ->
+                  "]" `isSuffixOf` rest && (name `elem` zshKnownVariables || name `elem` assignedVariables)
+              _ -> False)
+      globText (T_Glob _ s) = return s
+      globText _ = Nothing
+      zshKnownVariables = shellInternalVariables params
 
       assignedVariables :: [String]
       assignedVariables = mapMaybe f (variableFlow params)
@@ -2641,6 +2693,10 @@ prop_checkUnusedZshFp1 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nlocal
 prop_checkUnusedZshFp2 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nlocal expl\n_wanted tag expl 'd' compadd a"
 prop_checkUnusedZshFp3 = verifyTree checkUnusedAssignments "#!/bin/zsh\nlocal ret=1"
 prop_checkUnusedZshFp4 = verifyTree checkUnusedAssignments "#!/bin/bash\nret=0\nreturn ret"
+prop_checkUnusedZshFp5 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nZSH_THEME_GIT_PROMPT_PREFIX='git:('"
+prop_checkUnusedZshFp6 = verifyTree checkUnusedAssignments "#!/bin/bash\nZSH_THEME_GIT_PROMPT_PREFIX='git:('"
+prop_checkUnusedZshFp7 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nprompt_x_setup() { prompt_opts=(cr subst); }\nhook() { hook_com[staged]=x; }"
+prop_checkUnusedZshFp8 = verifyTree checkUnusedAssignments "#!/bin/zsh\nZSH_THEME_GIT_PROMPT_PREFIX='git:('\nTHEME_COLOR=red"
 prop_checkUnused0 = verifyNotTree checkUnusedAssignments "var=foo; echo $var"
 prop_checkUnused1 = verifyTree checkUnusedAssignments "var=foo; echo $bar"
 prop_checkUnused2 = verifyNotTree checkUnusedAssignments "var=foo; export var;"
@@ -2717,9 +2773,12 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     unused = Map.assocs $ Map.difference assignments references
 
     warnFor (name, token) =
-        unless ("_" `isPrefixOf` name || hasAllexport params) $
+        unless ("_" `isPrefixOf` name || hasAllexport params || isZshThemeSetting name) $
             warn (getId token) 2034 $
                 name ++ " appears unused. Verify use (or export if used externally)."
+
+    -- Oh My Zsh themes set ZSH_THEME_* for the framework's prompt functions to read
+    isZshThemeSetting name = shellType params == Zsh && "ZSH_THEME_" `isPrefixOf` name
 
     stripSuffix = takeWhile isVariableChar
     defaultMap = Map.fromList $ zip (shellInternalVariables params) $ repeat ()
