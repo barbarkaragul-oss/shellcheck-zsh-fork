@@ -59,7 +59,11 @@ def examine(job):
            'zsh_message': message.split('\n')[0], 'codes': '', 'text': '', 'checker': 'failed'}
     if done.returncode > 1:
         return row
-    comments = json.loads(done.stdout.decode(errors='replace'))['comments']
+    # A crash exits with 1 too, with no JSON on stdout
+    try:
+        comments = json.loads(done.stdout.decode(errors='replace'))['comments']
+    except (json.JSONDecodeError, KeyError):
+        return row
     syntax = [c for c in comments
               if c['code'] in UNPARSED or (1000 <= c['code'] < 2000 and c['level'] == 'error')]
     if any(c['code'] in UNPARSED for c in syntax):

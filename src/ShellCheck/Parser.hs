@@ -4642,8 +4642,10 @@ readScriptFile sourced = do
             Just False -> parseProblemAt pos ErrorC 1071 "ShellCheck only supports sh/bash/dash/ksh/zsh/'busybox sh' scripts. Sorry!"
             Nothing -> parseProblemAt pos ErrorC 1008 "This shebang was unrecognized. ShellCheck only supports sh/bash/dash/ksh/zsh/'busybox sh'. Add a 'shell' directive to specify."
 
+    -- zsh, zsh5 or zsh-5.9 are zsh, but zshdb or zshell are not, so they are
+    -- reported as before zsh was supported
     isValidShell s =
-        let good = null s || any (`isPrefixOf` s) goodShells
+        let good = null s || any (`isPrefixOf` s) goodShells || shellForExecutable s == Just Zsh
             bad = any (`isPrefixOf` s) badShells
         in
             if good
@@ -4660,8 +4662,7 @@ readScriptFile sourced = do
         "bash",
         "bats",
         "ksh",
-        "oksh",
-        "zsh"
+        "oksh"
         ]
     badShells = [
         "awk",
@@ -4672,7 +4673,8 @@ readScriptFile sourced = do
         "python",
         "python3",
         "ruby",
-        "tcsh"
+        "tcsh",
+        "zsh"
         ]
 
     readUtf8Bom = called "Byte Order Mark" $ string "\xFEFF"

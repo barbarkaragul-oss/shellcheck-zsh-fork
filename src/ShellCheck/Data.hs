@@ -179,7 +179,6 @@ shellForExecutable name =
         _ | isVersionedZsh name -> return Zsh
         _ -> Nothing
   where
-    -- zsh5, zsh-5.9, zsh-static
     -- zsh5, zsh-5.9, and any other zsh-something like zsh-static or zsh-beta
     isVersionedZsh n =
         case stripPrefix "zsh" n of
