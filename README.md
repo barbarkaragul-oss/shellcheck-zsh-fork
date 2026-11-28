@@ -14,18 +14,21 @@
   themselves in [koalaman/shellcheck#809](https://github.com/koalaman/shellcheck/issues/809),
   which is the place to follow that effort. This fork is not affiliated with or endorsed by them.
 - Added on top: a merge of upstream master (`400706c`), a fix for some zsh false
-  positives (`46d843b`) and an evaluation harness (`zsh-eval/`). AI-assisted work.
+  positives (`46d843b`), an evaluation harness (`zsh-eval/`) and fixes for four zsh
+  parsing problems. AI-assisted work.
+- `SC1900` (`time` after an assignment) is a code that only this fork has.
 - Licensed under the GNU GPL, version 3 or later, like upstream (see `LICENSE`).
 
 ## Where it stands (28 November 2026)
 
 | measure | result |
 |---|---|
-| zsh files that fail to parse, with `-s zsh` | 4 of 2,168 (one is a README) |
+| zsh files that fail to parse, with `-s zsh` | 1 of 2,168 (it is a README, not a script) |
 | bash/sh output compared with upstream `400706c` | identical on 9,218 of 9,221 files; the other 3 differ only in the SC1008 message |
-| warnings on zsh, random sample of 40, judged by hand | 1 real problem, 7 correct but minor, 32 false alarms |
+| warnings on zsh, random sample of 40, judged by hand (at `46d843b`) | 1 real problem, 7 correct but minor, 32 false alarms |
 
-`zsh-eval/run.sh` reproduces the first two rows. The third is a manual judgement by a single AI reviewer.
+`zsh-eval/run.sh` reproduces the first two rows. The third is a manual judgement by a single AI reviewer,
+made before the parsing fixes and not repeated since.
 
 Everything below is the upstream README.
 
