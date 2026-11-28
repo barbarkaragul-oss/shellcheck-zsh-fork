@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One command for every number: fetch pinned corpora, build, test, measure, report.
 # Usage: zsh-eval/run.sh [fetch lists build test zsh bash report]   (default: all)
+#        zsh-eval/run.sh ztst   compare with `zsh -n` (needs zsh here, and a built candidate)
 # Environment: WORK (output directory), CABAL_CACHE, MEM (4g), CPUS (3)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/.." && pwd)
@@ -64,6 +65,7 @@ stage_bash() {
     bash /eval/compare.sh /work/bash /work/bash.list /work/out
 }
 stage_report() { python3 -I "$HERE/report.py" "$WORK"; }
+stage_ztst() { python3 -I "$HERE/ztst.py" "$WORK"; }
 
 stages=("$@"); [ ${#stages[@]} -gt 0 ] || stages=(fetch lists build test zsh bash report)
 for stage in "${stages[@]}"; do
