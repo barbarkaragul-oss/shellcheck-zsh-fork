@@ -850,6 +850,11 @@ prop_checkUnquotedExpansions8 = verifyNot checkUnquotedExpansions "set -- $(seq 
 prop_checkUnquotedExpansions9 = verifyNot checkUnquotedExpansions "echo foo `# inline comment`"
 prop_checkUnquotedExpansions10 = verify checkUnquotedExpansions "#!/bin/sh\nexport var=$(val)"
 prop_checkUnquotedExpansions11 = verifyNot checkUnquotedExpansions "ps -p $(pgrep foo)"
+prop_checkUnquotedExpansions12 = verifyNot checkUnquotedExpansions "#!/bin/zsh\ncompadd $(cmd)\n_wanted tag expl 'thing' compadd -a - `cmd`\nnoglob _arguments $(__opts) '1:x'"
+prop_checkUnquotedExpansions13 = verify checkUnquotedExpansions "#!/bin/bash\ncompadd $(cmd)"
+prop_checkUnquotedExpansions14 = verify checkUnquotedExpansions "#!/bin/zsh\nsetopt globsubst\ncompadd $(cmd)"
+prop_checkUnquotedExpansions15 = verify checkUnquotedExpansions "#!/bin/zsh\necho compadd $(cmd)"
+prop_checkUnquotedExpansions16 = verify checkUnquotedExpansions "#!/bin/zsh\nrm $(cmd)"
 checkUnquotedExpansions params =
     check
   where
@@ -859,11 +864,24 @@ checkUnquotedExpansions params =
     check _ = return ()
     tree = parentMap params
     examine t contents =
-        unless (null contents || shouldBeSplit t || isQuoteFree (shellType params) tree t || usedAsCommandName tree t) $
+        unless (null contents || shouldBeSplit t || isQuoteFree (shellType params) tree t || usedAsCommandName tree t || isZshCompletionWords t) $
             warn (getId t) 2046 "Quote this to prevent word splitting."
 
     shouldBeSplit t =
         getCommandNameFromExpansion t `elem` [Just "seq", Just "pgrep"]
+
+    -- zsh's completion commands take their candidates as separate words, as in
+    -- compadd $(cmd) or _wanted tag expl 'thing' compadd $(cmd). zsh splits
+    -- the output of $(...) into words but does not glob it, unless globsubst
+    -- is on, so quoting it would turn all the candidates into one.
+    isZshCompletionWords t = shellType params == Zsh && not (hasZshGlobSubst params) && fromMaybe False (do
+        T_Redirecting _ _ (T_SimpleCommand _ _ words) <- getClosestCommand tree t
+        let pathIds = map getId $ NE.toList $ getPath tree t
+        let before = map (fromMaybe "" . getLiteralString) $ takeWhile (\w -> getId w `notElem` pathIds) words
+        name : rest <- return $ dropWhile (`elem` zshPrecommandModifiers) before
+        return $ name `elem` completionCommands
+            || name `elem` ["_wanted", "_requested", "_all_labels", "_next_label"] && any (`elem` completionCommands) rest)
+    completionCommands = ["compadd", "_arguments", "_values", "_describe", "_alternative", "_multi_parts", "_sep_parts"]
 
 
 prop_checkRedirectToSame = verify checkRedirectToSame "cat foo > foo"
@@ -1199,11 +1217,18 @@ prop_checkSingleQuotedVariables41 = verifyNot checkSingleQuotedVariables "#!/bin
 prop_checkSingleQuotedVariables42 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\n_regex_words commands 'command' 'add:add a file:$add_args' 'rm:remove a file'"
 prop_checkSingleQuotedVariables43 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nmy_regex_args _x -'consume ${match[1]}' ':packages:package:_pkgs $x'"
 prop_checkSingleQuotedVariables44 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\ncmds=( 'dev:specify device:$dev_args' 'help:show `foo help`' )"
-prop_checkSingleQuotedVariables45 = verify checkSingleQuotedVariables "#!/bin/zsh\nmsgs=( 'error: $x' )"
+-- In zsh, single-quoted values of variables are taken as code for later
+prop_checkSingleQuotedVariables45 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nmsgs=( 'error: $x' )"
 prop_checkSingleQuotedVariables46 = verify checkSingleQuotedVariables "#!/bin/bash\nmy_regex_args -'consume ${match[1]}' ':packages:package:_pkgs $x'"
 prop_checkSingleQuotedVariables47 = verify checkSingleQuotedVariables "#!/bin/zsh\n_message 'unknown subcommand: $subcmd'"
 prop_checkSingleQuotedVariables48 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\ncompctl -s '$(zftp session)' zfsession"
 prop_checkSingleQuotedVariables49 = verify checkSingleQuotedVariables "#!/bin/zsh\necho 'add:add a file:$add_args'"
+prop_checkSingleQuotedVariables50 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\ntypeset -g POWERLEVEL9K_DIR_CONTENT_EXPANSION='${P9K_CONTENT//\\%/%%}'\nlocal cond='$commands[node]'\np+='$x'"
+prop_checkSingleQuotedVariables51 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nsegment $0 red '${(M)x:#vicmd}' '${path[(r)/nix/*]}' '${${x}%y}' '${x::=y}'"
+prop_checkSingleQuotedVariables52 = verify checkSingleQuotedVariables "#!/bin/zsh\nprint 'Hello $USER'"
+prop_checkSingleQuotedVariables53 = verify checkSingleQuotedVariables "#!/bin/zsh\nx=$(print 'Hello $USER')"
+prop_checkSingleQuotedVariables54 = verify checkSingleQuotedVariables "#!/bin/bash\nmsg='Hello $USER'"
+prop_checkSingleQuotedVariables55 = verify checkSingleQuotedVariables "#!/bin/zsh\nsegment $0 red '$x'"
 
 
 checkSingleQuotedVariables params t@(T_SingleQuoted id s) =
@@ -1259,6 +1284,8 @@ checkSingleQuotedVariables params t@(T_SingleQuoted id s) =
     isZshPromptOrStyle = shellType params == Zsh && (
         commandName `elem` zshDeferredCommands
         || any (`isInfixOf` s) ["%{", "%F{", "%K{"]
+        || isZshAssignment
+        || s `matches` zshOnlyExpansion
         || isZshCompletionSpec
         || isZshRegexSpec
         || isZshArraySpec)
@@ -1266,6 +1293,17 @@ checkSingleQuotedVariables params t@(T_SingleQuoted id s) =
     -- _arguments '--opt[help]:value:($values)'. Strings given to compctl -s
     -- are expanded when completing, too.
     zshDeferredCommands = ["zstyle", "_arguments", "_values", "_alternative", "_regex_arguments", "_regex_words", "_describe", "_call_program", "_wanted", "_requested", "compctl"]
+    -- In zsh, a single-quoted value of a variable is mostly code that runs
+    -- later: a prompt with PROMPT_SUBST, a hook, an eval string, or a
+    -- framework setting such as powerlevel10k's *_CONTENT_EXPANSION.
+    isZshAssignment = any isAssignment (NE.take 5 $ getPath parents t)
+    isAssignment x =
+        case x of
+            T_Assignment {} -> True
+            _ -> False
+    -- zsh-only expansions, like ${(j:,:)x}, ${${x}%y}, ${x:#y}, ${x::=y} or
+    -- $x[(r)y], are written to be expanded later, not by mistake
+    zshOnlyExpansion = mkRegex "\\$\\{[(+~=^]|\\$\\{\\$\\{|:#|\\[\\([a-zA-Z]+\\)|::="
     -- An _arguments-style spec, '--opt[help]:message:action' or '(-a -b)-c[help]',
     -- often kept in an array before being passed on
     isZshCompletionSpec =
