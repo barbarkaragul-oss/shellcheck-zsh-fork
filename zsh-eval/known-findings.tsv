@@ -1,0 +1,5 @@
+ohmyzsh/plugins/macos/macos.plugin.zsh	252	SC2046	dirname of an unquoted command substitution
+ohmyzsh/plugins/shopify/_shopify	1920	SC2035	unquoted glob in a completion spec
+zsh-src/Completion/Linux/Command/_brctl	53	SC2016	$subcmd printed literally
+zsh-completions/src/_direnv	119	SC2222	case branch that never matches
+zsh-src/Completion/Unix/Command/_dconf	39	SC2050	missing $ in a condition

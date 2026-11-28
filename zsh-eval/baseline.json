@@ -1,0 +1,14 @@
+{
+  "zsh_main_files": 2168,
+  "zsh_main_unparsed": 4,
+  "zsh_main_diagnostics": 4911,
+  "zsh_holdout_files": 394,
+  "zsh_holdout_unparsed": 0,
+  "zsh_holdout_diagnostics": 4683,
+  "bash_files": 9221,
+  "bash_identical": 9218,
+  "bash_different": 3,
+  "bash_different_only_sc1008": 3,
+  "known_findings_flagged": 5,
+  "tests": "PASS"
+}
