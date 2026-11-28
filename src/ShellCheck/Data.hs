@@ -271,7 +271,9 @@ zshInternalVariables = [
 
     -- Hook arrays (zshmisc: Hook Functions) and PERIOD
     "chpwd_functions", "periodic_functions", "precmd_functions", "preexec_functions",
-    "zshaddhistory_functions", "zshexit_functions", "PERIOD"
+    "zshaddhistory_functions", "zshexit_functions", "PERIOD",
+    -- Dynamic named directories (zshexpn: Dynamic named directories)
+    "zsh_directory_name_functions"
   ] ++ zshZleVariables ++ zshCompletionVariables
 
 -- Special only inside ZLE widget functions (zshzle(1), User-Defined Widgets).
@@ -305,7 +307,8 @@ zshCompletionVariables = [
     -- set by _main_complete for _options_set and _options_unset
     "_options_set", "_options_unset",
     -- set by _main_complete and _approximate for the completers
-    "_matcher_num", "_matchers", "_matcher", "_comp_correct"
+    "_matcher_num", "_matchers", "_matcher", "_comp_correct",
+    "_completer", "_completers", "_completer_num"
   ]
 
 -- Globals created by functions shipped with zsh: `autoload -U colors && colors`
@@ -333,7 +336,8 @@ zshArrayVariables = [
     "zshaddhistory_functions", "zshexit_functions", "killring", "region_highlight",
     "words", "redirections", "context", "state", "state_descr", "line",
     "_comp_priv_prefix", "compprefuncs", "comppostfuncs", "_comp_options",
-    "prompt_theme", "prompt_themes", "prompt_opts", "_matchers"
+    "prompt_theme", "prompt_themes", "prompt_opts", "_matchers", "_completers",
+    "zsh_directory_name_functions"
   ]
 
 -- Associative arrays among the names above: their subscripts are string keys,

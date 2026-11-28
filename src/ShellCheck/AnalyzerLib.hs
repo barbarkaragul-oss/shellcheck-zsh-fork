@@ -98,6 +98,12 @@ data Parameters = Parameters {
     -- Whether this zsh script turns on shwordsplit, globsubst or ksharrays,
     -- or emulates sh, ksh or csh, outside functions and subshells.
     hasZshShCompatibility :: Bool,
+    -- Whether this zsh script turns on ksharrays, or emulates sh or ksh, so
+    -- that $array is only its first element.
+    hasZshKshArrays :: Bool,
+    -- Whether this zsh script turns on globsubst, or emulates sh, ksh or csh,
+    -- so that the result of an expansion can be a pattern.
+    hasZshGlobSubst :: Bool,
     -- Whether this is zsh with MULTIOS on, so that `cmd > file | cmd2`
     -- writes to both.
     hasZshMultios :: Bool,
@@ -263,6 +269,10 @@ makeParameters spec = params
                 _ -> False,
         hasZshShCompatibility =
             shellType params == Zsh && containsZshShCompatibility root,
+        hasZshKshArrays =
+            shellType params == Zsh && containsZshOption ["ksharrays"] ["sh", "ksh"] root,
+        hasZshGlobSubst =
+            shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
         hasZshMultios =
             shellType params == Zsh && not (containsZshMultiosOff root),
         shellTypeSpecified = isJust (asShellType spec) || isJust (asFallbackShell spec),
@@ -449,6 +459,22 @@ containsZshShCompatibility root = any turnsOn $ zshOptionChanges root
         case c of
             ZshSetOption o -> o `elem` ["shwordsplit", "globsubst", "ksharrays"]
             ZshEmulate e -> e `elem` ["sh", "ksh", "csh"]
+            ZshUnsetOption _ -> False
+
+-- Whether one of these options is turned on, or one of these shells emulated,
+-- for the rest of the script
+prop_containsZshOption1 = containsZshOption ["ksharrays"] ["sh", "ksh"] (root "setopt ksh_arrays")
+    && not (containsZshOption ["ksharrays"] ["sh", "ksh"] (root "setopt shwordsplit globsubst"))
+  where root = fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
+prop_containsZshOption2 = containsZshOption ["globsubst"] ["sh", "ksh", "csh"] (root "emulate csh")
+    && not (containsZshOption ["globsubst"] ["sh", "ksh", "csh"] (root "setopt ksharrays; unsetopt globsubst"))
+  where root = fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
+containsZshOption options emulations root = any turnsOn $ zshOptionChanges root
+  where
+    turnsOn c =
+        case c of
+            ZshSetOption o -> o `elem` options
+            ZshEmulate e -> e `elem` emulations
             ZshUnsetOption _ -> False
 
 -- zsh's MULTIOS sends output to all the redirections of an fd, and a pipe.
@@ -1062,6 +1088,8 @@ prop_zshCompletionArrayNames4 = zshReferencedNames "#!/bin/zsh\ncompadd -Qa - li
 prop_zshCompletionArrayNames5 = zshReferencedNames "#!/bin/zsh\n_wanted -C x -V tag expl 'd' compadd a\n_requested tag; _description -J tag out 'd'" == ["expl", "out"]
 prop_zshCompletionArrayNames6 = zshReferencedNames "#!/bin/zsh\nnoglob _arguments '($outputs)-j[x]' '*:a:compadd -k assoc' \"$plain\"" == ["outputs", "assoc"]
 prop_zshCompletionArrayNames7 = zshReferencedNames "#!/bin/zsh\necho '$literal compadd -a nope'" == []
+prop_zshCompletionArrayNames8 = zshReferencedNames "#!/bin/zsh\n_alternative -C ctx -O seq 'a:b:c'; _arguments -s -O opts '1:x'" == ["seq", "opts"]
+prop_zshCompletionArrayNames9 = zshReferencedNames "#!/bin/zsh\n_arguments '-Block_Size:number:' '-Old_Type' -O nope" == []
 zshCompletionArrayNames t =
     case t of
         T_SimpleCommand _ _ ws ->
@@ -1071,10 +1099,12 @@ zshCompletionArrayNames t =
                         c : args | c `elem` zshLabelHelpers -> take 1 . drop 1 $ skipZshLabelOptions id args
                         _ -> []
             in filter isName $ fromHelper ++
-                case dropWhile (`notElem` ["compadd", "_describe", "_values"]) (map literal ws) of
+                case dropWhile (`notElem` ["compadd", "_describe", "_values", "_alternative", "_arguments"]) (map literal ws) of
                     "compadd" : args -> compadd False args
                     "_describe" : args -> describe args
                     "_values" : args -> values args
+                    "_alternative" : args -> optionO "" ["-C"] args
+                    "_arguments" : args -> optionO "nswWCRS" ["-A", "-M"] args
                     _ -> []
         _ -> []
   where
@@ -1108,6 +1138,16 @@ zshCompletionArrayNames t =
             ('-':'O':name@(_:_)) : _ -> [name]
             flag : _ : rest | flag `elem` ["-s", "-S"] -> values rest
             ('-':_) : rest -> values rest
+            _ -> []
+
+    -- _alternative -O name and _arguments -O name: an array of arguments
+    -- passed on to the actions. Only the leading options are read, since a
+    -- spec can start with a dash too, as in '-Old_Type'.
+    optionO flags withValue args =
+        case args of
+            "-O" : name : _ -> [name]
+            flag : _ : rest | flag `elem` withValue -> optionO flags withValue rest
+            ('-':letters@(_:_)) : rest | all (`elem` flags) letters -> optionO flags withValue rest
             _ -> []
 
 zshPrecommandModifiers = ["noglob", "builtin", "nocorrect", "-"]
