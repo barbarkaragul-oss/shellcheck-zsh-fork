@@ -1,3 +1,36 @@
+# shellcheck-zsh-fork (unofficial)
+
+> **This is not the official ShellCheck.** It is an independent, experimental fork of
+> [koalaman/shellcheck](https://github.com/koalaman/shellcheck) that adds a zsh dialect.
+> Please report problems with zsh support here, not upstream.
+
+**Status: experimental.** Nothing is released and no binaries are published.
+
+## Credits and license
+
+- ShellCheck is written by Vidar Holen and contributors.
+- The zsh implementation is by Aditya Merchant ([@adios-404](https://github.com/adios-404));
+  their commits keep their authorship. They have said they will take the work upstream
+  themselves in [koalaman/shellcheck#809](https://github.com/koalaman/shellcheck/issues/809),
+  which is the place to follow that effort. This fork is not affiliated with or endorsed by them.
+- Added on top: a merge of upstream master (`400706c`), a fix for some zsh false
+  positives (`46d843b`) and an evaluation harness (`zsh-eval/`). AI-assisted work.
+- Licensed under the GNU GPL, version 3 or later, like upstream (see `LICENSE`).
+
+## Where it stands (28 November 2026)
+
+| measure | result |
+|---|---|
+| zsh files that fail to parse, with `-s zsh` | 4 of 2,168 (one is a README) |
+| bash/sh output compared with upstream `400706c` | identical on 9,218 of 9,221 files; the other 3 differ only in the SC1008 message |
+| warnings on zsh, random sample of 40, judged by hand | 1 real problem, 7 correct but minor, 32 false alarms |
+
+`zsh-eval/run.sh` reproduces the first two rows. The third is a manual judgement by a single AI reviewer.
+
+Everything below is the upstream README.
+
+---
+
 [![Build Status](https://github.com/koalaman/shellcheck/actions/workflows/build.yml/badge.svg)](https://github.com/koalaman/shellcheck/actions/workflows/build.yml)
 
 

@@ -3,8 +3,6 @@ name: Distro Test
 on:
   release:
     types: [published]
-  schedule:
-    - cron: '21 13 8 * *'  # monthly
   workflow_dispatch:       # run manually
 
 permissions:
