@@ -1061,13 +1061,42 @@ checkAliasesUsesArgs = CommandCheck (Exactly "alias") (f . arguments)
 prop_checkAliasesExpandEarly1 = verify checkAliasesExpandEarly "alias foo=\"echo $PWD\""
 prop_checkAliasesExpandEarly2 = verifyNot checkAliasesExpandEarly "alias -p"
 prop_checkAliasesExpandEarly3 = verifyNot checkAliasesExpandEarly "alias foo='echo {1..10}'"
+prop_checkAliasesExpandEarly4 = verifyNot checkAliasesExpandEarly "#!/bin/zsh\nalias ai=\"sudo $apt_pref install\" lni=\"${aliases[ln]:-ln} -i\""
+prop_checkAliasesExpandEarly5 = verify checkAliasesExpandEarly "#!/bin/zsh\nalias here=\"cd $PWD\""
+prop_checkAliasesExpandEarly6 = verify checkAliasesExpandEarly "#!/bin/zsh\nalias now=\"echo $(date)\""
+prop_checkAliasesExpandEarly7 = verifyNot checkAliasesExpandEarly "#!/bin/zsh\nfor ft in pdf txt; do alias -s $ft=open; done"
+prop_checkAliasesExpandEarly8 = verify checkAliasesExpandEarly "#!/bin/bash\nalias ai=\"sudo $apt_pref install\""
 checkAliasesExpandEarly = CommandCheck (Exactly "alias") (f . arguments)
   where
-    f = mapM_ checkArg
-    checkArg arg | '=' `elem` concat (oversimplify arg) =
-        forM_ (find (not . isLiteral) $ getWordParts arg) $
+    f args = do
+        zsh <- (== Zsh) <$> asks shellType
+        mapM_ (checkArg zsh) args
+    checkArg zsh arg | '=' `elem` concat (oversimplify arg) =
+        forM_ (find (expandsTooEarly zsh) $ partsToCheck zsh arg) $
             \x -> warn (getId x) 2139 "This expands when defined, not when used. Consider escaping."
-    checkArg _ = return ()
+    checkArg _ _ = return ()
+
+    -- zsh aliases are often built from settings on purpose, as in
+    -- alias ai="sudo $apt_pref install". There, only the value is checked,
+    -- and only for things that change, like $PWD or $(date).
+    partsToCheck zsh arg
+        | zsh = drop 1 . dropWhile (not . hasEquals) $ getWordParts arg
+        | otherwise = getWordParts arg
+    hasEquals (T_Literal _ s) = '=' `elem` s
+    hasEquals _ = False
+    expandsTooEarly zsh x = not (isLiteral x) && (not zsh || changes x)
+    changes x =
+        case x of
+            T_DollarExpansion {} -> True
+            T_DollarBraceCommandExpansion {} -> True
+            T_Backticked {} -> True
+            T_DollarArithmetic {} -> True
+            T_DollarBraced _ _ l -> changingVariable . getBracedReference . concat $ oversimplify l
+            _ -> False
+    changingVariable name =
+        all isDigit name || name `elem` ["@", "*", "#", "?", "!", "$", "-", "_", "argv", "ARGC",
+            "PWD", "OLDPWD", "RANDOM", "SECONDS", "EPOCHSECONDS", "EPOCHREALTIME", "LINENO",
+            "HISTCMD", "status", "pipestatus"]
 
 
 prop_checkUnsetGlobs1 = verify checkUnsetGlobs "unset foo[1]"

@@ -122,18 +122,16 @@ data ProgramState = ProgramState {
 internalToExternal :: InternalState -> ProgramState
 internalToExternal s =
     ProgramState {
-        -- Censor the literal value to avoid introducing dependencies on it. It's just for debugging.
-        variablesInScope = M.map censor flatVars,
+        -- Checks must not depend on the literal value, and none reads it. It used to be
+        -- censored here, but that rebuilt the whole map of variables for every node,
+        -- while the union below shares structure with the internal state. Library users
+        -- and debug dumps now see the literal values.
+        variablesInScope = flatVars,
         -- internalState = s, -- For debugging
         exitCodes = fromMaybe S.empty $ sExitCodes s,
         stateIsReachable = fromMaybe True $ sIsReachable s
     }
   where
-    censor s = s {
-        variableValue = (variableValue s) {
-            literalValue = Nothing
-        }
-    }
     flatVars = M.unions $ map mapStorage [sPrefixValues s, sLocalValues s, sGlobalValues s]
 
 -- Conveniently get the state before a token id
@@ -1381,10 +1379,12 @@ analyzeControlFlow params t =
         let baseStates = M.fromDistinctAscList $ map (\c -> (c, (unreachableState, unreachableState))) $ uncurry enumFromTo $ nodeRange $ cfGraph cfg
         let allStates = M.union invokedStates baseStates
 
-        -- Convert to external states
+        -- Convert to external states. This is lazy: checks only ask about some nodes,
+        -- and forcing every state of every node took a large share of the time and
+        -- memory in scripts with many variables.
         let nodeToData = M.map (\(a,b) -> (internalToExternal a, internalToExternal b)) allStates
 
-        return $ nodeToData `deepseq` CFGAnalysis {
+        return $ CFGAnalysis {
             graph = cfGraph cfg,
             tokenToRange = cfIdToRange cfg,
             tokenToNodes = cfIdToNodes cfg,

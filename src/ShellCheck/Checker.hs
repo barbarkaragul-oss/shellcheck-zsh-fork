@@ -488,6 +488,9 @@ prop_zshShebangIsAccepted = null result
         csScript = "#!/usr/bin/env zsh\n(( 3.14 ))"
     }
 
+prop_zshLikeShebangIsRejected = check "#!/usr/bin/zshell\necho $1" == [1071]
+prop_versionedZshShebangIsAccepted = null $ check "#!/usr/bin/zsh-5.9\necho $1"
+
 prop_zshDirectiveIsAccepted = null result
   where
     result = checkWithSpec [] emptyCheckSpec {

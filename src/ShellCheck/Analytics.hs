@@ -850,6 +850,11 @@ prop_checkUnquotedExpansions8 = verifyNot checkUnquotedExpansions "set -- $(seq 
 prop_checkUnquotedExpansions9 = verifyNot checkUnquotedExpansions "echo foo `# inline comment`"
 prop_checkUnquotedExpansions10 = verify checkUnquotedExpansions "#!/bin/sh\nexport var=$(val)"
 prop_checkUnquotedExpansions11 = verifyNot checkUnquotedExpansions "ps -p $(pgrep foo)"
+prop_checkUnquotedExpansions12 = verifyNot checkUnquotedExpansions "#!/bin/zsh\ncompadd $(cmd)\n_wanted tag expl 'thing' compadd -a - `cmd`\nnoglob _arguments $(__opts) '1:x'"
+prop_checkUnquotedExpansions13 = verify checkUnquotedExpansions "#!/bin/bash\ncompadd $(cmd)"
+prop_checkUnquotedExpansions14 = verify checkUnquotedExpansions "#!/bin/zsh\nsetopt globsubst\ncompadd $(cmd)"
+prop_checkUnquotedExpansions15 = verify checkUnquotedExpansions "#!/bin/zsh\necho compadd $(cmd)"
+prop_checkUnquotedExpansions16 = verify checkUnquotedExpansions "#!/bin/zsh\nrm $(cmd)"
 checkUnquotedExpansions params =
     check
   where
@@ -859,11 +864,24 @@ checkUnquotedExpansions params =
     check _ = return ()
     tree = parentMap params
     examine t contents =
-        unless (null contents || shouldBeSplit t || isQuoteFree (shellType params) tree t || usedAsCommandName tree t) $
+        unless (null contents || shouldBeSplit t || isQuoteFree (shellType params) tree t || usedAsCommandName tree t || isZshCompletionWords t) $
             warn (getId t) 2046 "Quote this to prevent word splitting."
 
     shouldBeSplit t =
         getCommandNameFromExpansion t `elem` [Just "seq", Just "pgrep"]
+
+    -- zsh's completion commands take their candidates as separate words, as in
+    -- compadd $(cmd) or _wanted tag expl 'thing' compadd $(cmd). zsh splits
+    -- the output of $(...) into words but does not glob it, unless globsubst
+    -- is on, so quoting it would turn all the candidates into one.
+    isZshCompletionWords t = shellType params == Zsh && not (hasZshGlobSubst params) && fromMaybe False (do
+        T_Redirecting _ _ (T_SimpleCommand _ _ words) <- getClosestCommand tree t
+        let pathIds = map getId $ NE.toList $ getPath tree t
+        let before = map (fromMaybe "" . getLiteralString) $ takeWhile (\w -> getId w `notElem` pathIds) words
+        name : rest <- return $ dropWhile (`elem` zshPrecommandModifiers) before
+        return $ name `elem` completionCommands
+            || name `elem` ["_wanted", "_requested", "_all_labels", "_next_label"] && any (`elem` completionCommands) rest)
+    completionCommands = ["compadd", "_arguments", "_values", "_describe", "_alternative", "_multi_parts", "_sep_parts"]
 
 
 prop_checkRedirectToSame = verify checkRedirectToSame "cat foo > foo"
@@ -1005,6 +1023,8 @@ prop_checkConcatenatedDollarAt5 = verifyNot checkConcatenatedDollarAt "echo \"${
 prop_checkConcatenatedDollarAt6 = verifyNot checkConcatenatedDollarAt $ unlines ["echo \"${@}\"\\", "    | cat"]
 prop_checkConcatenatedDollarAt7 = verifyNot checkConcatenatedDollarAt $ unlines ["echo \"${arr[@]}\"\\", "    other"]
 prop_checkConcatenatedDollarAt8 = verify checkConcatenatedDollarAt "echo \"$@\"''"
+prop_checkConcatenatedDollarAt9 = verifyNot checkConcatenatedDollarAt "#!/bin/zsh\nsetopt \"prompt${^prompt_opts[@]}\""
+prop_checkConcatenatedDollarAt10 = verify checkConcatenatedDollarAt "#!/bin/zsh\necho \"foo${arr[@]}\""
 checkConcatenatedDollarAt p word@T_NormalWord {}
     | not $ isQuoteFree (shellType p) (parentMap p) word
     || null (drop 1 parts) =
@@ -1015,7 +1035,13 @@ checkConcatenatedDollarAt p word@T_NormalWord {}
     hasContent (T_Literal _ "") = False
     hasContent _ = True
     array = find isArrayExpansion parts
-    for t = err (getId t) 2145 "Argument mixes string and array. Use * or separate argument."
+    for t = unless (isZshRcExpand t) $
+        err (getId t) 2145 "Argument mixes string and array. Use * or separate argument."
+    -- zsh: ${^array} combines the text with each element, as in "prompt${^opts[@]}"
+    isZshRcExpand t = shellType p == Zsh &&
+        case t of
+            T_DollarBraced _ True l -> "^" `isPrefixOf` concat (oversimplify l)
+            _ -> False
 checkConcatenatedDollarAt _ _ = return ()
 
 prop_checkArrayAsString1 = verify checkArrayAsString "a=$@"
@@ -1025,7 +1051,10 @@ prop_checkArrayAsString4 = verify checkArrayAsString "a={1..10}"
 prop_checkArrayAsString5 = verifyNot checkArrayAsString "a='*.gif'"
 prop_checkArrayAsString6 = verifyNot checkArrayAsString "a=$*"
 prop_checkArrayAsString7 = verifyNot checkArrayAsString "a=( $@ )"
-checkArrayAsString _ (T_Assignment id _ _ _ word) =
+prop_checkArrayAsString8 = verifyNot checkArrayAsString "#!/bin/zsh\nlocal p=\"${(j:*:)parts[@]}*\" q=\"${(F)lines[@]}\""
+prop_checkArrayAsString9 = verify checkArrayAsString "#!/bin/zsh\nlocal s=\"$@\""
+checkArrayAsString params (T_Assignment id _ _ _ word) =
+    unless (isZshJoined params word) $
     if willConcatInAssignment word
     then
       warn (getId word) 2124
@@ -1035,6 +1064,17 @@ checkArrayAsString _ (T_Assignment id _ _ _ word) =
         warn (getId word) 2125
           "Brace expansions and globs are literal in assignments. Quote it or use an array."
 checkArrayAsString _ _ = return ()
+
+-- zsh: ${(j:,:)array} and ${(F)array} join the elements into one string
+isZshJoined params word =
+    shellType params == Zsh && not (null arrays) && all joined arrays
+  where
+    arrays = filter isArrayExpansion $ getWordParts word
+    joined part =
+        case part of
+            T_DollarBraced _ True l -> concat (oversimplify l) `matches` joinFlag
+            _ -> False
+    joinFlag = mkRegex "^\\([^)]*[jF]"
 
 prop_checkArrayWithoutIndex1 = verifyTree checkArrayWithoutIndex "foo=(a b); echo $foo"
 prop_checkArrayWithoutIndex2 = verifyNotTree checkArrayWithoutIndex "foo='bar baz'; foo=($foo); echo ${foo[0]}"
@@ -1052,12 +1092,14 @@ prop_checkArrayWithoutIndex13 = verifyNotTree checkArrayWithoutIndex "#!/bin/zsh
 prop_checkArrayWithoutIndex14 = verifyTree checkArrayWithoutIndex "#!/bin/zsh\nsetopt ksharrays\nfoo=(a b); echo $foo"
 prop_checkArrayWithoutIndex15 = verifyNotTree checkArrayWithoutIndex "#!/bin/zsh\nfoo=(a b); foo=bar"
 prop_checkArrayWithoutIndex16 = verifyTree checkArrayWithoutIndex "#!/bin/zsh\nsetopt ksh_arrays\nfoo=(a b); foo=bar"
+prop_checkArrayWithoutIndex17 = verifyNotTree checkArrayWithoutIndex "#!/bin/zsh\nsetopt shwordsplit\nfoo=(a b); echo $foo; foo=bar"
 checkArrayWithoutIndex params _ =
     doVariableFlowAnalysis readF writeF defaultSet (variableFlow params)
   where
     defaultSet = S.fromList $ if shellType params == Bash then arrayVariables else []
-    -- In zsh, $array is the whole array
-    readF _ (T_DollarBraced id _ token) _ | not (isNativeZsh params) = do
+    -- In zsh, $array is the whole array unless ksharrays is on
+    zshWholeArrays = shellType params == Zsh && not (hasZshKshArrays params)
+    readF _ (T_DollarBraced id _ token) _ | not zshWholeArrays = do
         s <- get
         return . maybeToList $ do
             name <- getLiteralString token
@@ -1071,10 +1113,10 @@ checkArrayWithoutIndex params _ =
         return $ if not isArray then [] else
             case mode of
                 -- In zsh, this replaces the whole array, unlike in bash
-                Assign | isNativeZsh params -> []
+                Assign | zshWholeArrays -> []
                 Assign -> [makeComment WarningC id 2178 "Variable was used as an array but is now assigned a string."]
                 -- In zsh, array+=item appends an item
-                Append | isNativeZsh params -> []
+                Append | zshWholeArrays -> []
                 Append -> [makeComment WarningC id 2179 "Use array+=(\"item\") to append items to an array."]
 
     writeF _ t name (DataArray _) = do
@@ -1172,6 +1214,28 @@ prop_checkSingleQuotedVariables38 = verify checkSingleQuotedVariables "#!/bin/zs
 prop_checkSingleQuotedVariables39 = verify checkSingleQuotedVariables "#!/bin/bash\nPROMPT='$x'"
 prop_checkSingleQuotedVariables40 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nopts+=( '--method=[method]:method:($methods)' '-dev[use $ROOT/lib]' )"
 prop_checkSingleQuotedVariables41 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\n_arguments '1: :->cmds' '*: :($words)'"
+prop_checkSingleQuotedVariables42 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\n_regex_words commands 'command' 'add:add a file:$add_args' 'rm:remove a file'"
+prop_checkSingleQuotedVariables43 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nmy_regex_args _x -'consume ${match[1]}' ':packages:package:_pkgs $x'"
+prop_checkSingleQuotedVariables44 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\ncmds=( 'dev:specify device:$dev_args' 'help:show `foo help`' )"
+-- In zsh, single-quoted values of variables are taken as code for later
+prop_checkSingleQuotedVariables45 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nmsgs=( 'error: $x' )"
+prop_checkSingleQuotedVariables46 = verify checkSingleQuotedVariables "#!/bin/bash\nmy_regex_args -'consume ${match[1]}' ':packages:package:_pkgs $x'"
+prop_checkSingleQuotedVariables47 = verify checkSingleQuotedVariables "#!/bin/zsh\n_message 'unknown subcommand: $subcmd'"
+prop_checkSingleQuotedVariables48 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\ncompctl -s '$(zftp session)' zfsession"
+prop_checkSingleQuotedVariables49 = verify checkSingleQuotedVariables "#!/bin/zsh\necho 'add:add a file:$add_args'"
+prop_checkSingleQuotedVariables50 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\ntypeset -g POWERLEVEL9K_DIR_CONTENT_EXPANSION='${P9K_CONTENT//\\%/%%}'\nlocal cond='$commands[node]'\np+='$x'"
+prop_checkSingleQuotedVariables51 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nsegment $0 red '${(M)x:#vicmd}' '${path[(r)/nix/*]}' '${${x}%y}' '${x::=y}'"
+prop_checkSingleQuotedVariables52 = verify checkSingleQuotedVariables "#!/bin/zsh\nprint 'Hello $USER'"
+prop_checkSingleQuotedVariables53 = verify checkSingleQuotedVariables "#!/bin/zsh\nx=$(print 'Hello $USER')"
+prop_checkSingleQuotedVariables54 = verify checkSingleQuotedVariables "#!/bin/bash\nmsg='Hello $USER'"
+prop_checkSingleQuotedVariables55 = verify checkSingleQuotedVariables "#!/bin/zsh\nsegment $0 red '$x'"
+prop_checkSingleQuotedVariables56 = verify checkSingleQuotedVariables "#!/bin/zsh\nexport PATH='$HOME/.local/bin:$PATH'"
+prop_checkSingleQuotedVariables57 = verify checkSingleQuotedVariables "#!/bin/zsh\nfpath=('$ZDOTDIR/functions' $fpath)"
+prop_checkSingleQuotedVariables58 = verify checkSingleQuotedVariables "#!/bin/zsh\nGIT_DIR='$HOME/x' git status"
+prop_checkSingleQuotedVariables59 = verify checkSingleQuotedVariables "#!/bin/zsh\nread -q '?Overwrite $file? [(y)es/(n)o] '"
+prop_checkSingleQuotedVariables60 = verify checkSingleQuotedVariables "#!/bin/zsh\nprint 'Users: ${(j:, :)names}'"
+prop_checkSingleQuotedVariables61 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nlocal git_info='$(git_prompt_info)'\nPROMPT='%n ${git_info}'"
+prop_checkSingleQuotedVariables62 = verifyNot checkSingleQuotedVariables "#!/bin/zsh\nprint -r -- 'typeset -ga x=(\"${(@e)y}\")' > file"
 
 
 checkSingleQuotedVariables params t@(T_SingleQuoted id s) =
@@ -1227,15 +1291,64 @@ checkSingleQuotedVariables params t@(T_SingleQuoted id s) =
     isZshPromptOrStyle = shellType params == Zsh && (
         commandName `elem` zshDeferredCommands
         || any (`isInfixOf` s) ["%{", "%F{", "%K{"]
-        || isZshCompletionSpec)
+        || isZshDeferredAssignment
+        || s `matches` zshOnlyExpansion && not isShownRightAway
+        || isZshCompletionSpec
+        || isZshRegexSpec
+        || isZshArraySpec)
     -- zsh commands that expand their arguments later, like the ($x) in
-    -- _arguments '--opt[help]:value:($values)'
-    zshDeferredCommands = ["zstyle", "_arguments", "_values", "_alternative", "_regex_arguments", "_describe", "_call_program", "_wanted", "_requested"]
+    -- _arguments '--opt[help]:value:($values)'. Strings given to compctl -s
+    -- are expanded when completing, too.
+    zshDeferredCommands = ["zstyle", "_arguments", "_values", "_alternative", "_regex_arguments", "_regex_words", "_describe", "_call_program", "_wanted", "_requested", "compctl"]
+    -- In zsh, a single-quoted value of a shell variable is mostly code that
+    -- runs later: a prompt with PROMPT_SUBST, a hook, an eval string, or a
+    -- framework setting such as powerlevel10k's *_CONTENT_EXPANSION. Not so
+    -- for a value that goes to the environment, as in export PATH='$HOME/bin'
+    -- or GIT_DIR='$HOME/x' git status, or for a search path, as in
+    -- fpath=('$ZDOTDIR/functions' $fpath): those are mistakes.
+    isZshDeferredAssignment = fromMaybe False $ do
+        name <- listToMaybe [name | T_Assignment _ _ name _ _ <- NE.take 5 $ getPath parents t]
+        return $ commandName `elem` ["", "local", "typeset", "declare", "readonly", "integer", "float", "private"]
+            && name `notElem` ["PATH", "path", "FPATH", "fpath", "MANPATH", "manpath", "CDPATH", "cdpath", "MODULE_PATH", "module_path", "ZDOTDIR"]
+    -- Text that is shown right away, where a missing expansion is a mistake
+    -- even when it uses zsh-only syntax. print -r usually writes code, as in
+    -- print -r -- 'typeset -ga x=("${(@e)y}")' > file.
+    isShownRightAway = commandName `elem` ["echo", "printf", "read", "_message"]
+        || commandName == "print" && not printsRaw
+    printsRaw = fromMaybe False $ do
+        T_Redirecting _ _ (T_SimpleCommand _ _ words) <- getClosestCommand parents t
+        return $ any (`matches` rawFlag) $ mapMaybe getLiteralString words
+    rawFlag = mkRegex "^-[a-zA-Z]*[rR]"
+    -- zsh-only expansions, like ${(j:,:)x}, ${${x}%y}, ${x:#y}, ${x::=y} or
+    -- $x[(r)y], are written to be expanded later, not by mistake. The [(r)
+    -- of a subscript flag follows a name, unlike the [(y)es of a prompt.
+    zshOnlyExpansion = mkRegex "\\$\\{[(+~=^]|\\$\\{\\$\\{|:#|::=|[A-Za-z0-9_}]\\[\\([a-zA-Z]+\\)"
     -- An _arguments-style spec, '--opt[help]:message:action' or '(-a -b)-c[help]',
     -- often kept in an array before being passed on
     isZshCompletionSpec =
         any (`isInfixOf` s) ["]:", ":("]
         || take 1 s `elem` ["-", "+", "(", "*", "["] && '[' `elem` s && ']' `elem` s
+    -- Pieces of _regex_arguments specs, often passed on by a wrapper function:
+    -- a guard -'code' and an action ':tag:description:action', both evaluated
+    -- while completing
+    isZshRegexSpec = isRegexGuard || s `matches` regexAction
+    regexAction = mkRegex "^:[^:]*:[^:]*:"
+    isRegexGuard =
+        case Map.lookup id parents of
+            Just (T_NormalWord _ [T_Literal _ "-", T_SingleQuoted guardId _]) -> guardId == id
+            _ -> False
+    -- Elements of an array of specs for _regex_words or _describe:
+    -- 'word:description:action', or 'word:description' whose backticks are
+    -- just text
+    isZshArraySpec = isArrayElement && (
+        s `matches` wordAction
+        || s `matches` wordDescription && '`' `elem` s && '$' `notElem` s)
+    wordAction = mkRegex "^[^:[:space:]]+:[^:]*:"
+    wordDescription = mkRegex "^[^:[:space:]]+:"
+    isArrayElement =
+        case NE.toList $ getPath parents t of
+            _ : T_NormalWord {} : T_Array {} : _ -> True
+            _ -> False
 
     -- Like `runc exec ctr sh -c 'echo $HOME'`
     isShellScriptArgument = fromMaybe False $ do
@@ -1328,6 +1441,10 @@ prop_checkNumberComparisons24 = verify checkNumberComparisons "x=$RANDOM; [ $x >
 prop_checkNumberComparisons25 = verify checkNumberComparisons "[[ $((n++)) > $x ]]"
 prop_checkNumberComparisons26 = verifyNot checkNumberComparisons "#!/bin/zsh\n[[ 1.5 -lt 2 ]]"
 prop_checkNumberComparisons27 = verify checkNumberComparisons "#!/bin/zsh\n[ 1.5 -lt 2 ]"
+prop_checkNumberComparisons28 = verifyNot checkNumberComparisons "#!/bin/zsh\n[[ CURRENT -ge 2 && compstate[nmatches] -gt 1 && '#key' -eq 3 ]]"
+prop_checkNumberComparisons29 = verify checkNumberComparisons "#!/bin/bash\n[[ CURRENT -ge 2 ]]"
+prop_checkNumberComparisons30 = verify checkNumberComparisons "#!/bin/zsh\n[[ CURENT -ge 2 ]]"
+prop_checkNumberComparisons31 = verify checkNumberComparisons "#!/bin/zsh\n[[ foo[1] -gt 1 ]]"
 
 checkNumberComparisons params (TC_Binary id typ op lhs rhs) = do
     if isNum lhs || isNum rhs
@@ -1390,10 +1507,26 @@ checkNumberComparisons params (TC_Binary id typ op lhs rhs) = do
                     --   The string is not a variable name
                     --   Any part of it is quoted
                     --   It's not a recognized variable name
-                    when (not isVar || any isQuotes (getWordParts t) || asString `notElem` assignedVariables) $
+                    when ((not isVar || any isQuotes (getWordParts t) || asString `notElem` assignedVariables)
+                            && not (isZshArithmetic t)) $
                         warn (getId t) 2309 $
                             op ++ " treats this as " ++ kind ++ ". " ++
                             "Use " ++ seqv op ++ " to compare as string (or expand explicitly with " ++ fix ++ ")."
+
+      -- Arithmetic that zsh code writes on purpose, as in completion functions:
+      -- zsh's own variables like CURRENT, subscripts like compstate[nmatches],
+      -- and '#key' for the character code of $key
+      isZshArithmetic t = shellType params == Zsh && fromMaybe False (do
+          str <- getLiteralStringExt globText t
+          return $ case break (== '[') str of
+              ('#':_, _) -> True
+              (name, "") -> name `elem` zshKnownVariables
+              (name, '[':rest) ->
+                  "]" `isSuffixOf` rest && (name `elem` zshKnownVariables || name `elem` assignedVariables)
+              _ -> False)
+      globText (T_Glob _ s) = return s
+      globText _ = Nothing
+      zshKnownVariables = shellInternalVariables params
 
       assignedVariables :: [String]
       assignedVariables = mapMaybe f (variableFlow params)
@@ -1564,12 +1697,16 @@ prop_checkLiteralBreakingTest6 = verify checkLiteralBreakingTest "[ -z $(true)z 
 prop_checkLiteralBreakingTest7 = verifyNot checkLiteralBreakingTest "[ -z $(true) ]"
 prop_checkLiteralBreakingTest8 = verifyNot checkLiteralBreakingTest "[ $(true)$(true) ]"
 prop_checkLiteralBreakingTest10 = verify checkLiteralBreakingTest "[ -z foo ]"
-checkLiteralBreakingTest _ t = sequence_ $
+prop_checkLiteralBreakingTest11 = verifyNot checkLiteralBreakingTest "#!/bin/zsh\nf() { setopt localoptions extendedglob; [[ -n *.gleam(#qN^/) ]]; }"
+prop_checkLiteralBreakingTest12 = verify checkLiteralBreakingTest "#!/bin/zsh\n[[ -n word ]]"
+prop_checkLiteralBreakingTest13 = verify checkLiteralBreakingTest "#!/bin/zsh\n[[ -n *.log(#qN) ]]"
+prop_checkLiteralBreakingTest14 = verifyNot checkLiteralBreakingTest "# shellcheck shell=zsh\n[[ -n *.gleam(#qN^/) ]]"
+checkLiteralBreakingTest params t = sequence_ $
         case t of
             (TC_Nullary _ _ w@(T_NormalWord _ l)) -> do
                 guard . not $ isConstant w -- Covered by SC2078
                 comparisonWarning l `mplus` tautologyWarning w "Argument to implicit -n is always true due to literal strings."
-            (TC_Unary _ _ op w@(T_NormalWord _ l)) ->
+            (TC_Unary _ _ op w@(T_NormalWord _ l)) | not (isZshGlobQualified params w) ->
                 case op of
                     "-n" -> tautologyWarning w "Argument to -n is always true due to literal strings."
                     "-z" -> tautologyWarning w "Argument to -z is always false due to literal strings."
@@ -1586,6 +1723,37 @@ checkLiteralBreakingTest _ t = sequence_ $
     tautologyWarning t s = do
         token <- find isNonEmpty $ getWordParts t
         return $ err (getId token) 2157 s
+
+-- zsh: a (#q...) glob qualifier, as in *.txt(#qN), makes [[ ]] expand the
+-- word as a glob, and N makes it expand to nothing when nothing matches. It
+-- needs EXTENDED_GLOB, which a script run on its own has to set itself.
+isZshGlobQualified params token =
+    shellType params == Zsh && hasZshExtendedGlob params && any isZshQualifier (getWordParts token)
+
+-- The parser reads *(#qN) like a ksh extglob, so any prefix is accepted
+isZshQualifier part =
+    case part of
+        T_Extglob _ _ (first:_) -> "#q" `isPrefixOf` concat (oversimplify first)
+        _ -> False
+
+-- A word that expands to at most one file: a qualifier that keeps one match,
+-- like (#qN[1]) or (#qNY1), or a plain path with a qualifier, like
+-- $file(#qNm-30). A file test such as -f on a word with several matches
+-- would see them all joined into one word.
+isZshSingleMatch token = any single parts || not (any isPattern parts)
+  where
+    parts = getWordParts token
+    single part =
+        case part of
+            T_Extglob _ _ words | isZshQualifier part ->
+                any ((`matches` oneMatch) . concat . oversimplify) words
+            _ -> False
+    oneMatch = mkRegex "\\[-?1\\]|Y1"
+    isPattern part =
+        case part of
+            T_Glob {} -> True
+            T_Extglob _ prefix _ -> not (null prefix) || not (isZshQualifier part)
+            _ -> False
 
 prop_checkConstantNullary = verify checkConstantNullary "[[ '$(foo)' ]]"
 prop_checkConstantNullary2 = verify checkConstantNullary "[ \"-f lol\" ]"
@@ -1688,9 +1856,10 @@ prop_checkComparisonAgainstGlob6 = verify checkComparisonAgainstGlob "[ $f != /*
 prop_checkComparisonAgainstGlob7 = verify checkComparisonAgainstGlob "#!/bin/busybox sh\n[[ $f == *foo* ]]"
 prop_checkComparisonAgainstGlob8 = verifyNot checkComparisonAgainstGlob "#!/bin/zsh\n[[ $cow == $bar ]]"
 prop_checkComparisonAgainstGlob9 = verify checkComparisonAgainstGlob "#!/bin/zsh\nsetopt globsubst\n[[ $cow == $bar ]]"
--- In zsh, $bar is compared literally unless written ${~bar}
+prop_checkComparisonAgainstGlob10 = verifyNot checkComparisonAgainstGlob "#!/bin/zsh\nsetopt shwordsplit\n[[ $cow == $bar ]]"
+-- In zsh, $bar is compared literally unless written ${~bar} or globsubst is on
 checkComparisonAgainstGlob params (TC_Binary _ DoubleBracket _ _ (T_NormalWord _ [T_DollarBraced {}]))
-    | isNativeZsh params = return ()
+    | shellType params == Zsh && not (hasZshGlobSubst params) = return ()
 checkComparisonAgainstGlob _ (TC_Binary _ DoubleBracket op _ (T_NormalWord id [T_DollarBraced _ _ _]))
     | op `elem` ["=", "==", "!="] =
         warn id 2053 $ "Quote the right-hand side of " ++ op ++ " in [[ ]] to prevent glob matching."
@@ -1711,6 +1880,10 @@ checkComparisonAgainstGlob _ _ = return ()
 prop_checkCaseAgainstGlob1 = verify checkCaseAgainstGlob "case foo in lol$n) foo;; esac"
 prop_checkCaseAgainstGlob2 = verify checkCaseAgainstGlob "case foo in $(foo)) foo;; esac"
 prop_checkCaseAgainstGlob3 = verifyNot checkCaseAgainstGlob "case foo in *$bar*) foo;; esac"
+prop_checkCaseAgainstGlob4 = verifyNot checkCaseAgainstGlob "#!/bin/zsh\nsetopt shwordsplit\ncase foo in $bar|$(baz)) foo;; esac"
+prop_checkCaseAgainstGlob5 = verify checkCaseAgainstGlob "#!/bin/zsh\nsetopt globsubst\ncase foo in $bar) foo;; esac"
+-- In zsh, the result of an expansion in a pattern matches literally unless globsubst is on
+checkCaseAgainstGlob params _ | shellType params == Zsh && not (hasZshGlobSubst params) = return ()
 checkCaseAgainstGlob _ t =
     case t of
         (T_CaseExpression _ _ cases) -> mapM_ check cases
@@ -2641,6 +2814,12 @@ prop_checkUnusedZshFp1 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nlocal
 prop_checkUnusedZshFp2 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nlocal expl\n_wanted tag expl 'd' compadd a"
 prop_checkUnusedZshFp3 = verifyTree checkUnusedAssignments "#!/bin/zsh\nlocal ret=1"
 prop_checkUnusedZshFp4 = verifyTree checkUnusedAssignments "#!/bin/bash\nret=0\nreturn ret"
+prop_checkUnusedZshFp5 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nZSH_THEME_GIT_PROMPT_PREFIX='git:('"
+prop_checkUnusedZshFp6 = verifyTree checkUnusedAssignments "#!/bin/bash\nZSH_THEME_GIT_PROMPT_PREFIX='git:('"
+prop_checkUnusedZshFp7 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\nprompt_x_setup() { prompt_opts=(cr subst); }\nhook() { hook_com[staged]=x; }"
+prop_checkUnusedZshFp8 = verifyTree checkUnusedAssignments "#!/bin/zsh\nZSH_THEME_GIT_PROMPT_PREFIX='git:('\nTHEME_COLOR=red"
+prop_checkUnusedZshFp9 = verifyNotTree checkUnusedAssignments "#!/bin/zsh\ntypeset -g POWERLEVEL9K_MODE=nerdfont-v3\nSPACESHIP_CHAR_SYMBOL='> '"
+prop_checkUnusedZshFp10 = verifyTree checkUnusedAssignments "#!/bin/bash\nPOWERLEVEL9K_MODE=nerdfont-v3"
 prop_checkUnused0 = verifyNotTree checkUnusedAssignments "var=foo; echo $var"
 prop_checkUnused1 = verifyTree checkUnusedAssignments "var=foo; echo $bar"
 prop_checkUnused2 = verifyNotTree checkUnusedAssignments "var=foo; export var;"
@@ -2717,9 +2896,14 @@ checkUnusedAssignments params t = execWriter (mapM_ warnFor unused)
     unused = Map.assocs $ Map.difference assignments references
 
     warnFor (name, token) =
-        unless ("_" `isPrefixOf` name || hasAllexport params) $
+        unless ("_" `isPrefixOf` name || hasAllexport params || isZshThemeSetting name) $
             warn (getId token) 2034 $
                 name ++ " appears unused. Verify use (or export if used externally)."
+
+    -- Prompt frameworks read settings that a theme or the user's config sets:
+    -- Oh My Zsh's ZSH_THEME_*, powerlevel10k's POWERLEVEL9K_* and spaceship's SPACESHIP_*
+    isZshThemeSetting name = shellType params == Zsh &&
+        any (`isPrefixOf` name) ["ZSH_THEME_", "POWERLEVEL9K_", "SPACESHIP_"]
 
     stripSuffix = takeWhile isVariableChar
     defaultMap = Map.fromList $ zip (shellInternalVariables params) $ repeat ()
@@ -2810,14 +2994,18 @@ checkUnassignedReferences' includeGlobals params t = warnings
     tally _ = return ()
 
     unassigned = Map.toList $ Map.difference (Map.difference readMap writeMap) defaultAssigned
-    writtenVars = filter isVariableName $ Map.keys writeMap
+    writtenVars = [(x, length x) | x <- Map.keys writeMap, isVariableName x]
 
     getBestMatch var = do
         (match, score) <- listToMaybe best
         guard $ goodMatch var match score
         return match
       where
-        matches = map (\x -> (x, match var x)) writtenVars
+        -- goodMatch accepts at most two edits, and the edit distance is at least the
+        -- difference in length, so longer or shorter names can never be the answer.
+        -- Skipping them saves most of the work in files with many variables.
+        len = length var
+        matches = [(x, match var x) | (x, lx) <- writtenVars, abs (lx - len) <= 2]
         best = sortBy (comparing snd) matches
         goodMatch var match score =
             let l = length match in
@@ -3439,12 +3627,24 @@ prop_checkTestArgumentSplitting20 = verify checkTestArgumentSplitting "[ var[x] 
 prop_checkTestArgumentSplitting21 = verify checkTestArgumentSplitting "[ 6 -eq 2*3 ]"
 prop_checkTestArgumentSplittingZsh = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nif [[ -prefix 1 (f|ht)tp:// ]]; then :; fi\n[[ -prefix *.txt ]]"
 prop_checkTestArgumentSplittingZsh2 = verify checkTestArgumentSplitting "#!/bin/zsh\n[[ -e *.txt ]]"
+prop_checkTestArgumentSplittingZsh3 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ -n *.pl(#qN^/) || -n $1(#qmw+1N) ]]"
+prop_checkTestArgumentSplittingZsh4 = verify checkTestArgumentSplitting "#!/bin/zsh\n[[ -n OPTS[opt_-q] ]]"
+prop_checkTestArgumentSplittingZsh5 = verify checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ -f *.log(#qN) ]]"
+prop_checkTestArgumentSplittingZsh6 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ -f *.log(#qN[1]) && -d *(#qN/Y1) ]]"
+prop_checkTestArgumentSplittingZsh7 = verify checkTestArgumentSplitting "#!/bin/zsh\n[[ -n *.log(#qN) ]]"
+prop_checkTestArgumentSplittingZsh8 = verifyNot checkTestArgumentSplitting "# shellcheck shell=zsh\n[[ -n *.log(#qN) ]]"
+prop_checkTestArgumentSplittingZsh9 = verifyNot checkTestArgumentSplitting "#!/bin/zsh\nsetopt extendedglob\n[[ -f ${target}(#qNm-30) ]]"
 checkTestArgumentSplitting :: Parameters -> Token -> Writer [TokenComment] ()
 checkTestArgumentSplitting params t =
     case t of
         -- zsh: the arguments of module conditions like -prefix are patterns
         TC_Unary _ _ op _ | isZshModuleCondition params op -> return ()
         TC_Binary _ _ op _ _ | isZshModuleCondition params op -> return ()
+        -- zsh: a (#q...) glob qualifier makes [[ ]] expand the glob
+        -- With several matches, a file test like -f sees them joined into one
+        -- word, so only -n and -z, or a qualifier keeping one match, are fine.
+        TC_Unary _ DoubleBracket op token | isZshGlobQualified params token
+            && (op `elem` ["-n", "-z"] || isZshSingleMatch token) -> return ()
         (TC_Unary _ typ op token) | isGlob token ->
             if op == "-v"
             then
@@ -4025,11 +4225,20 @@ prop_checkFlagAsCommand1 = verify checkFlagAsCommand "-e file"
 prop_checkFlagAsCommand2 = verify checkFlagAsCommand "foo\n  --bar=baz"
 prop_checkFlagAsCommand3 = verifyNot checkFlagAsCommand "'--myexec--' args"
 prop_checkFlagAsCommand4 = verifyNot checkFlagAsCommand "var=cmd --arg"  -- Handled by SC2037
-checkFlagAsCommand _ t = case t of
+prop_checkFlagAsCommand5 = verifyNot checkFlagAsCommand "#!/bin/zsh\n-ftb-fzf --height 10\nfoo | -fast-highlight-init"
+prop_checkFlagAsCommand6 = verify checkFlagAsCommand "#!/bin/zsh\n-e file"
+prop_checkFlagAsCommand7 = verify checkFlagAsCommand "#!/bin/bash\n-ftb-fzf"
+checkFlagAsCommand params t = case t of
     T_SimpleCommand _ [] (first:_)
-        | isUnquotedFlag first ->
+        | isUnquotedFlag first && not (isZshDashFunction first) ->
             warn (getId first) 2215 "This flag is used as a command name. Bad line break or missing [ .. ]?"
     _ -> return ()
+  where
+    -- zsh plugins name helper functions like -ftb-fzf or -fast-highlight-init,
+    -- which a single option never looks like
+    isZshDashFunction word = shellType params == Zsh &&
+        maybe False (`matches` dashFunction) (getLiteralString word)
+    dashFunction = mkRegex "^-[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9_-]+$"
 
 
 prop_checkEmptyCondition1 = verify checkEmptyCondition "if [ ]; then ..; fi"
@@ -5644,6 +5853,9 @@ prop_checkPlusEqualsNumber8 = verify checkPlusEqualsNumber "n=4; x+=$n"
 prop_checkPlusEqualsNumber9 = verifyNot checkPlusEqualsNumber "declare -ia var; var[x]+=1"
 prop_checkPlusEqualsNumber10 = verifyNot checkPlusEqualsNumber "#!/bin/zsh\nlocal -a m=(); m+=1"
 prop_checkPlusEqualsNumber11 = verify checkPlusEqualsNumber "#!/bin/zsh\nlocal m=0; m+=1"
+prop_checkPlusEqualsNumber12 = verifyNot checkPlusEqualsNumber "#!/bin/zsh\nCURSOR+=1"
+prop_checkPlusEqualsNumber13 = verify checkPlusEqualsNumber "#!/bin/bash\nCURSOR+=1"
+prop_checkPlusEqualsNumber14 = verify checkPlusEqualsNumber "#!/bin/zsh\nTMOUT=600\nTMOUT+=300"
 checkPlusEqualsNumber params t =
     case t of
         T_Assignment id Append var _ word -> sequence_ $ do
@@ -5653,11 +5865,19 @@ checkPlusEqualsNumber params t =
             guard . not $ fromMaybe False $ CF.variableMayBeDeclaredInteger state var
             -- In zsh, array+=1 appends an element, as intended
             guard . not $ shellType params == Zsh && fromMaybe False (CF.variableMayBeArray state var)
+            -- zsh's integer parameters, like CURSOR in a widget, add numbers
+            guard . not $ shellType params == Zsh && var `elem` zshIntegerParameters
             -- Recommend "typeset" because ksh does not have "declare".
             return $ warn id 2324 "var+=1 will append, not increment. Use (( var += 1 )), typeset -i var, or quote number to silence."
         _ -> return ()
 
   where
+    zshIntegerParameters = [
+        "CURSOR", "MARK", "HISTNO", "NUMERIC", "PENDING", "BUFFERLINES", "UNDO_CHANGE_NO",
+        "UNDO_LIMIT_NO", "YANK_START", "YANK_END", "SUFFIX_START", "SUFFIX_END",
+        "REGION_ACTIVE", "CURRENT", "COLUMNS", "LINES", "SECONDS", "RANDOM", "SHLVL",
+        "HISTSIZE", "SAVEHIST", "KEYTIMEOUT", "LISTMAX", "MAILCHECK"
+        ]
     isNumber state word =
         let
             unquotedLiteral = getUnquotedLiteral word

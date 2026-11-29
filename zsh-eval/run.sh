@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # One command for every number: fetch pinned corpora, build, test, measure, report.
-# Usage: zsh-eval/run.sh [fetch lists build test zsh bash report]   (default: all)
-# Environment: WORK (output directory), CABAL_CACHE, MEM (4g), CPUS (3)
+# Usage: zsh-eval/run.sh [fetch lists build reference test zsh bash speed report]   (default: all)
+#        zsh-eval/run.sh ztst   compare with `zsh -n` (needs zsh here, and a built candidate)
+#        zsh-eval/run.sh candidate ...   rebuild only the candidate, reusing the base build
+#        zsh-eval/run.sh reference speed report   time the candidate side by side (criterion 7)
+# Environment: WORK (output directory), CABAL_CACHE, MEM (4g), CPUS (3),
+#              REF (the build that speed compares with; default: the end of stage 2)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(cd "$HERE/.." && pwd)
 WORK=${WORK:-$REPO/../zsh-eval-work}
@@ -10,6 +14,7 @@ CABAL=${CABAL_CACHE:-$WORK/cabal}; mkdir -p "$CABAL"
 MEM=${MEM:-4g}; CPUS=${CPUS:-3}
 IMAGE=haskell:9.6.6
 BASE=$(awk '$1=="base"{print $4}' "$HERE/corpus.lock")
+REF=${REF:-c0c1a3b2e9c4eca8f68f1c1ede1c17eb676be55e}
 
 need_space() {
   local free_kb; free_kb=$(df -Pk "$WORK" | awk 'NR==2{print $4}')
@@ -45,6 +50,11 @@ stage_build() {
   build "$WORK/base-src" base
   git -C "$REPO" rev-parse HEAD > "$WORK/out/candidate.commit"
 }
+stage_candidate() {
+  [ -x "$WORK/bin/base" ] || { echo "no base build yet, run the build stage" >&2; exit 1; }
+  build "$REPO" candidate
+  git -C "$REPO" rev-parse HEAD > "$WORK/out/candidate.commit"
+}
 stage_test() {
   need_space
   local status=0
@@ -63,9 +73,30 @@ stage_bash() {
   box "$CPUS" --network none -v "$HERE:/eval:ro" -v "$WORK:/work" -- \
     bash /eval/compare.sh /work/bash /work/bash.list /work/out
 }
+stage_reference() {
+  rm -rf "$WORK/ref-src"; mkdir -p "$WORK/ref-src"
+  git -C "$REPO" cat-file -e "$REF^{commit}" 2>/dev/null ||
+    git -C "$REPO" fetch -q https://github.com/barbarkaragul-oss/shellcheck-zsh-fork "$REF"
+  git -C "$REPO" archive "$REF" | tar -x -C "$WORK/ref-src"
+  build "$WORK/ref-src" reference
+  git -C "$REPO" rev-parse "$REF^{commit}" > "$WORK/out/reference.commit"
+}
+stage_speed() {
+  # Runs outside Docker, one process per file, the two builds alternating file by file.
+  # The heaviest zsh files need about 1.5 GB of memory.
+  [ -x "$WORK/bin/reference" ] || { echo "no reference build yet, run the reference stage" >&2; exit 1; }
+  python3 -I "$HERE/speed.py" sample "$WORK/bash.list" "$WORK/out/speed-bash.list" 1500
+  python3 -I "$HERE/speed.py" ab "$WORK/out/speed-zsh-main" "$WORK/bin/reference" "-s zsh" \
+    "$WORK/bin/candidate" "-s zsh" "$WORK/zsh-main" "$WORK/zsh-main.list"
+  python3 -I "$HERE/speed.py" ab "$WORK/out/speed-bash" "$WORK/bin/base" "" \
+    "$WORK/bin/candidate" "" "$WORK/bash" "$WORK/out/speed-bash.list"
+  printf 'reference %s\ncandidate %s\nbase %s\n' "$(cat "$WORK/out/reference.commit")" \
+    "$(cat "$WORK/out/candidate.commit")" "$BASE" > "$WORK/out/speed.commits"
+}
 stage_report() { python3 -I "$HERE/report.py" "$WORK"; }
+stage_ztst() { python3 -I "$HERE/ztst.py" "$WORK"; }
 
-stages=("$@"); [ ${#stages[@]} -gt 0 ] || stages=(fetch lists build test zsh bash report)
+stages=("$@"); [ ${#stages[@]} -gt 0 ] || stages=(fetch lists build reference test zsh bash speed report)
 for stage in "${stages[@]}"; do
   echo "== $stage $(date -u +%H:%M:%S)"
   "stage_$stage"

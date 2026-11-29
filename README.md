@@ -14,18 +14,27 @@
   themselves in [koalaman/shellcheck#809](https://github.com/koalaman/shellcheck/issues/809),
   which is the place to follow that effort. This fork is not affiliated with or endorsed by them.
 - Added on top: a merge of upstream master (`400706c`), a fix for some zsh false
-  positives (`46d843b`) and an evaluation harness (`zsh-eval/`). AI-assisted work.
+  positives (`46d843b`), an evaluation harness (`zsh-eval/`), fixes for four zsh
+  parsing problems, a comparison with `zsh -n` on zsh's own tests, and zsh-only rules
+  against false alarms. AI-assisted work.
+- One of those rules is specific to Oh My Zsh: its themes set `ZSH_THEME_*` variables for
+  the framework to read, so they are not reported as unused.
+- `SC1900` (`time` after an assignment) is a code that only this fork has.
 - Licensed under the GNU GPL, version 3 or later, like upstream (see `LICENSE`).
 
 ## Where it stands (28 November 2026)
 
 | measure | result |
 |---|---|
-| zsh files that fail to parse, with `-s zsh` | 4 of 2,168 (one is a README) |
+| zsh files that fail to parse, with `-s zsh` | 1 of 2,168 (it is a README, not a script) |
+| `zsh -n` on zsh's own tests: code chunks zsh 5.9 accepts | no syntax error on 2,845 of 2,876; 6 chunks hit real parse failures |
 | bash/sh output compared with upstream `400706c` | identical on 9,218 of 9,221 files; the other 3 differ only in the SC1008 message |
-| warnings on zsh, random sample of 40, judged by hand | 1 real problem, 7 correct but minor, 32 false alarms |
+| zsh warnings, 100 random ones judged by hand: main corpus | 6 real problems, 41 correct but minor, 53 false alarms (40 before the false-alarm rules: 1, 7, 32) |
+| the same, projects not looked at while writing the rules | 1 real problem, 26 correct but minor, 73 false alarms |
 
-`zsh-eval/run.sh` reproduces the first two rows. The third is a manual judgement by a single AI reviewer.
+`zsh-eval/run.sh` reproduces the parse and bash rows, `zsh-eval/run.sh ztst` the `zsh -n` row.
+The samples are manual judgements by a single AI reviewer. The rules were written by looking at
+the main corpus, so its sample flatters them; the second sample is the fairer measure.
 
 Everything below is the upstream README.
 

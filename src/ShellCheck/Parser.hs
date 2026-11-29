@@ -572,9 +572,15 @@ readConditionContents single =
 
     readCondWord = do
         notFollowedBy2 (try (spacing >> string "]"))
+        start <- getInput
         x <- readNormalWord
+        rest <- getInput
         pos <- getPosition
-        when (notArrayIndex x && endedWith "]" x && not (x `containsLiteral` "[")) $ do
+        zsh <- isZsh
+        -- zsh: a word may end in an escaped ], as in [[ $x == \] ]]. This is
+        -- only evaluated for words that would otherwise be reported.
+        let endsEscaped = zsh && endsWithEscapedBracket (take (length start - length rest) start)
+        when (notArrayIndex x && endedWith "]" x && not (x `containsLiteral` "[") && not endsEscaped) $ do
             parseProblemAt pos ErrorC 1020 $
                 "You need a space before the " ++ (if single then "]" else "]]") ++ "."
             fail "Missing space before ]"
@@ -591,6 +597,9 @@ readConditionContents single =
             notArrayIndex (T_NormalWord id s@(_:T_Literal _ t:_)) = t /= "["
             notArrayIndex _ = True
             containsLiteral x s = s `isInfixOf` onlyLiteralString x
+            endsWithEscapedBracket s = case reverse s of
+                ']':before -> odd . length $ takeWhile (== '\\') before
+                _ -> False
 
     readCondAndOp = readAndOrOp TC_And "&&" False <|> readAndOrOp TC_And "-a" True
 
@@ -1009,6 +1018,11 @@ prop_readCondition26 = isOk readScript "[[ foo ]]\\\n && bar"
 prop_readCondition27 = not $ isOk readConditionCommand "[[ x ]] foo"
 prop_readCondition28 = isOk readCondition "[[ x = [\"$1\"] ]]"
 prop_readCondition29 = isOk readCondition "[[ x = [*] ]]"
+prop_readZshCondEscapedBracket1 = isOk readScript "#!/bin/zsh\n[[ $x == \\] ]]\n[[ $x == a\\] ]]"
+prop_readZshCondEscapedBracket2 = isOk readScript "#!/bin/zsh\ncase $x in\n  a) [[ $y == \\] ]];;\nesac"
+prop_readZshCondEscapedBracket3 = not $ isOk readScript "#!/bin/zsh\n[[ $x == y]]"
+prop_readZshCondEscapedBracket4 = not $ isOk readScript "#!/bin/zsh\n[[ $x == \\\\] ]]"
+prop_readZshCondEscapedBracket5 = not $ isOk readScript "#!/bin/bash\n[[ $x == \\] ]]"
 prop_readCondition30 = isOk readCondition "[ \\! \\( -e foo -a -e bar \\) ]"
 
 readCondition = called "test expression" $ do
@@ -1733,7 +1747,12 @@ readNormalEscaped = called "escaped char" $ do
             next <- anyChar
             case escapedChar next of
                 Just name -> parseNoteAt pos WarningC 1012 $ "\\" ++ [next] ++ " is just literal '" ++ [next] ++ "' here. For " ++ name ++ ", use " ++ alternative next ++ " instead."
-                Nothing -> parseNoteAt pos InfoC 1001 $ "This \\" ++ [next] ++ " will be a regular '" ++ [next] ++ "' in this context."
+                Nothing -> do
+                    -- zsh expands =cmd to a path, and ^ negates a pattern with
+                    -- EXTENDED_GLOB, so these escapes can matter there
+                    zsh <- isZsh
+                    unless (zsh && next `elem` "=^") $
+                        parseNoteAt pos InfoC 1001 $ "This \\" ++ [next] ++ " will be a regular '" ++ [next] ++ "' in this context."
             return [next]
   where
     alternative 'n' = "a quoted, literal line feed"
@@ -1748,6 +1767,10 @@ readNormalEscaped = called "escaped char" $ do
         void linefeed <|> eof
         parseProblemAt pos ErrorC 1101 "Delete trailing spaces after \\ to break line (or use quotes for literal space)."
 
+
+prop_readZshEscapes1 = isOk readScript "#!/bin/zsh\nprint -r -- \\== x=\\=ls a\\^b"
+prop_readZshEscapes2 = isWarning readScript "#!/bin/bash\nprint -r -- a\\^b"
+prop_readZshEscapes3 = isWarning readScript "#!/bin/zsh\nprint -r -- a\\:b"
 
 prop_readExtglob1 = isOk readExtglob "!(*.mp3)"
 prop_readExtglob2 = isOk readExtglob "!(*.mp3|*.wmv)"
@@ -2660,9 +2683,17 @@ prop_readSimpleCommand12 = isWarning readSimpleCommand "elsif foo"
 prop_readSimpleCommand13 = isWarning readSimpleCommand "ElseIf foo"
 prop_readSimpleCommand14 = isWarning readSimpleCommand "elseif[$i==2]"
 prop_readSimpleCommand15 = isWarning readSimpleCommand "trap 'foo\"bar' INT"
+prop_readZshTimeAfterAssignment1 = isWarning readScript "#!/bin/zsh\nMAKEFLAGS='' time make"
+prop_readZshTimeAfterAssignment2 = isWarning readScript "#!/bin/zsh\na=1 >x time make"
+prop_readZshTimeAfterAssignment3 = isOk readScript "#!/bin/zsh\ntime a=1 make\n>x time make\na=1; time make"
+prop_readZshTimeAfterAssignment4 = isOk readScript "#!/bin/zsh\na=1 command time make\na=1 'time' make"
+prop_readZshTimeAfterAssignment5 = isOk readScript "#!/bin/bash\nMAKEFLAGS='' time make"
+prop_readZshTimeAfterAssignment6 = isOk readScript "#!/bin/zsh\na=1 \\time make"
 readSimpleCommand = called "simple command" $ do
     prefix <- option [] readCmdPrefix
     skipAnnotationAndWarn
+    -- readCmdName drops a leading backslash, so look for it first
+    backslashed <- isFollowedBy (char '\\')
     cmd <- option Nothing $ Just <$> readCmdName
     when (null prefix && isNothing cmd) $ fail "Expected a command"
 
@@ -2677,6 +2708,11 @@ readSimpleCommand = called "simple command" $ do
             -- We have to ignore possible parsing problems from the lookAhead parser
             firstArgument <- ignoreProblemsOf . optionMaybe . try . lookAhead $ readCmdWord
             zsh <- isZsh
+            -- zsh: `VAR=x time cmd` is a syntax error, since time is a reserved word
+            -- (`\time` is quoted, so it's a command and not the reserved word)
+            when (zsh && not backslashed && any assignment prefix && isCommand ["time"] cmd) $
+                parseNoteAtId (getId cmd) ErrorC 1900
+                    "zsh doesn't allow 'time' after an assignment. Move it first, as in 'time VAR=value cmd'."
             -- zsh's integer, float and private declare variables like typeset
             let zshModifiers = if zsh then ["integer", "float", "private"] else []
             -- zsh's nocorrect is a reserved word like time, as in `nocorrect () { ..; }`
@@ -2704,6 +2740,8 @@ readSimpleCommand = called "simple command" $ do
   where
     isCommand strings (T_NormalWord _ [T_Literal _ s]) = s `elem` strings
     isCommand _ _ = False
+    assignment (T_Assignment {}) = True
+    assignment _ = False
     getParser def cmd [] = def
     getParser def cmd ((list, action):rest) =
         if isCommand list cmd
@@ -2746,8 +2784,6 @@ readSimpleCommand = called "simple command" $ do
         in
             T_Redirecting id1 redirs $ T_SimpleCommand id2 assigns args
       where
-        assignment (T_Assignment {}) = True
-        assignment _ = False
         redirection (T_FdRedirect {}) = True
         redirection _ = False
 
@@ -3020,6 +3056,24 @@ prop_readZshIf4c = isNotOk readScript "#!/bin/zsh\nif [[ -n $1 ]] { echo yes }\n
 prop_readZshIf5 = not $ isOk readScript "#!/bin/zsh\nif [[ -n $1 ]] { echo yes }; else { echo no }"
 prop_readZshIf6 = not $ isOk readScript "#!/bin/bash\nif [[ -n $1 ]] { echo yes; }"
 prop_readZshIf7 = isOk readScript "#!/bin/zsh\nif true; then { echo x } fi"
+prop_readZshEmptyShortIf1 = isWarning readScript "#!/bin/zsh\nif a; then\n  b\nelse\n  if ! [[ -z $d ]] && print x\n  print y\nfi"
+prop_readZshEmptyShortIf2 = isWarning readScript "#!/bin/zsh\nf() {\n  if [[ -z $d ]] || print x\n  print y\n}"
+prop_readZshEmptyShortIf3 =
+    case debugParse readScript "#!/bin/zsh\n{ if [[ x ]] && a\nb }" of
+        Right (T_Annotation _ _ (T_Script _ _ [T_Pipeline _ _ [T_Redirecting _ _ (T_BraceGroup _ [T_Pipeline _ _ [T_Redirecting _ _ (T_IfExpression _ [([_, _], [])] [])]])]])) -> True
+        _ -> False
+prop_readZshEmptyShortIf4 = not $ isOk readScript "#!/bin/zsh\nif [[ -z $d ]] && print x\nprint y"
+prop_readZshEmptyShortIf5 = isNotOk readScript "#!/bin/zsh\nif [[ -z $d ]] && print x\n  print y\nfi"
+prop_readZshEmptyShortIf6 = isNotOk readScript "#!/bin/bash\nf() {\n  if [[ -z $d ]] && echo x\n  echo y\n}"
+prop_readZshEmptyShortIf7 = isWarning readScript "#!/bin/zsh\nwhile a; do\n  if b\n  c\ndone"
+prop_readZshEmptyShortIf8 = isWarning readScript "#!/bin/zsh\ncase $x in\n  y) if b\n  c\n  ;;\nesac\n(\n  if b\n  c\n)\nz=$(if b; c)"
+prop_readZshEmptyShortIf9 = isWarning readScript "#!/bin/zsh\nif a; then\n  if b\n  c\nelif d; then\n  e\nfi"
+prop_readZshEmptyShortIf10 = not $ isOk readScript "#!/bin/zsh\nf() {\n  if b\n    c\n  fi\n}"
+prop_readZshEmptyShortIf11 =
+    -- the elif belongs to the outer if, as in zsh
+    case debugParse readScript "#!/bin/zsh\nif a; then\n  if b\n  c\nelif d; then\n  e\nfi" of
+        Right (T_Annotation _ _ (T_Script _ _ [T_Pipeline _ _ [T_Redirecting _ _ (T_IfExpression _ [(_, [_]), (_, [_])] [])]])) -> True
+        _ -> False
 prop_readZshEmptyBodies1 = isOk readScript "#!/bin/zsh\nif true; then\n  # nothing yet\nelif false; then; else\nfi\nwhile false; do done\nf() { ; }"
 prop_readZshEmptyBodies2 = isOk readScript "#!/bin/zsh\nsleep 1 &; echo a\nf() { sleep 1 &|; }"
 prop_readZshEmptyBodies3 = not $ isOk readScript "#!/bin/bash\nif true; then\nfi"
@@ -3068,7 +3122,9 @@ readIfClause = called "if expression" $ do
     start <- startSpan
     pos <- getPosition
     (kind, (condition, action)) <- readIfPart
-    elifs <- many readElifPart
+    -- An if with an empty zsh body ends right there, so an elif after it
+    -- belongs to an enclosing if
+    elifs <- if kind == EmptyBody then return [] else many readElifPart
     let lastKind = if null elifs then kind else fst (last elifs)
     elseBranch <- optionMaybe (readElsePart (lastKind /= ThenBody))
 
@@ -3093,7 +3149,7 @@ readIfClause = called "if expression" $ do
 
 -- How the body of an if or elif is written: `then ..`, or zsh's `{ .. }` or
 -- short form `if [[ .. ]] cmd`
-data IfBody = ThenBody | BracedBody | ShortBody deriving (Eq)
+data IfBody = ThenBody | BracedBody | ShortBody | EmptyBody deriving (Eq)
 
 -- zsh allows empty bodies and a ';' right after then, else and do, as in
 -- `if true; then; fi`. Read the ';' and the body, which may be empty.
@@ -3124,7 +3180,8 @@ readIfPart = do
     g_If
     allspacing
     condition <- readTerm
-    readZshBracedClause condition <|> readZshShortClause condition <|> readThenClause pos condition
+    readZshBracedClause condition <|> readZshShortClause condition
+        <|> readZshEmptyShortClause pos condition <|> readThenClause pos condition
 
 -- zsh: `if cond { ..; }` and `elif cond { ..; }`. The condition must end
 -- with a command like [[ .. ]] or (( .. )) for this to work.
@@ -3140,6 +3197,29 @@ readZshShortClause condition = do
     notFollowedBy2 g_Then
     body <- readZshSublistBody
     return (ShortBody, (condition, body))
+
+-- zsh: when the condition list isn't followed by `then`, `{` or a command, the
+-- body is empty. This happens when the list runs into the end of an enclosing
+-- block, so the commands after the `if` all become part of its condition. zsh
+-- accepts it, but it's likely a mistake. Without an enclosing block to close,
+-- it's a syntax error, which readThenClause reports.
+readZshEmptyShortClause pos condition = do
+    zshOnly
+    contexts <- getCurrentContexts
+    -- the innermost context is the "if expression" being read
+    let outer = drop 1 [name | ContextName _ name <- contexts]
+    let closes blocks closer = guard (any (`elem` blocks) outer) >> void closer
+    lookAhead . try $ choice [
+        closes ["if expression"] (g_Fi <|> g_Elif),
+        closes ["while loop", "until loop", "for loop", "select loop", "repeat loop"] g_Done,
+        closes ["case expression"] (g_Esac <|> g_DSEMI),
+        closes ["brace group"] g_Rbrace,
+        closes ["explicit subshell", "command expansion", "process substitution"] g_Rparen,
+        closes ["foreach loop"] g_ZshEnd
+        ]
+    parseProblemAt pos WarningC 1049
+        "Did you forget the 'then' for this 'if'? zsh reads the commands after it as its condition, and its body is empty."
+    return (EmptyBody, (condition, []))
 
 -- Are we reading the condition of an if or elif in zsh, where the short
 -- form `if [[ .. ]] cmd` lets a command follow the [[ .. ]] or (( .. ))?
@@ -4327,8 +4407,15 @@ keywordSeparator =
 
 readKeyword = choice [ g_Then, g_Else, g_Elif, g_Fi, g_Do, g_Done, g_Esac, g_Rbrace, g_Rparen, g_DSEMI, g_ZshEnd ]
 
--- In zsh, 'end' is a reserved word that closes 'foreach'
-g_ZshEnd = zshOnly >> tryWordToken "end" (\id -> T_Literal id "end")
+prop_readZshEnd1 = isOk readScript "#!/bin/zsh\nfor i in 1 2; do end[i]=$i; done\necho \"${end[1]}\""
+prop_readZshEnd2 = isOk readScript "#!/bin/zsh\nif true; then end[1]=2; fi\n{ End[1]=2 }"
+prop_readZshEnd3 = isOk readScript "#!/bin/zsh\nforeach x (a b)\n  end[$x]=1\nend"
+-- In zsh, 'end' is a reserved word that closes 'foreach'. In `end[x]=1`, it's
+-- the name of an array instead.
+g_ZshEnd = do
+    zshOnly
+    notFollowedBy2 . try $ anycaseString "end" >> char '['
+    tryWordToken "end" (\id -> T_Literal id "end")
 
 ifParse p t f =
     (lookAhead (try p) >> t) <|> f
@@ -4555,8 +4642,10 @@ readScriptFile sourced = do
             Just False -> parseProblemAt pos ErrorC 1071 "ShellCheck only supports sh/bash/dash/ksh/zsh/'busybox sh' scripts. Sorry!"
             Nothing -> parseProblemAt pos ErrorC 1008 "This shebang was unrecognized. ShellCheck only supports sh/bash/dash/ksh/zsh/'busybox sh'. Add a 'shell' directive to specify."
 
+    -- zsh, zsh5 or zsh-5.9 are zsh, but zshdb or zshell are not, so they are
+    -- reported as before zsh was supported
     isValidShell s =
-        let good = null s || any (`isPrefixOf` s) goodShells
+        let good = null s || any (`isPrefixOf` s) goodShells || shellForExecutable s == Just Zsh
             bad = any (`isPrefixOf` s) badShells
         in
             if good
@@ -4573,8 +4662,7 @@ readScriptFile sourced = do
         "bash",
         "bats",
         "ksh",
-        "oksh",
-        "zsh"
+        "oksh"
         ]
     badShells = [
         "awk",
@@ -4585,7 +4673,8 @@ readScriptFile sourced = do
         "python",
         "python3",
         "ruby",
-        "tcsh"
+        "tcsh",
+        "zsh"
         ]
 
     readUtf8Bom = called "Byte Order Mark" $ string "\xFEFF"

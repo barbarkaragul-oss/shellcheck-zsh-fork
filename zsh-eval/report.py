@@ -58,6 +58,17 @@ if exists('bash.results'):
 if exists('tests.status'):
     result['tests'] = 'PASS' if lines(f'{OUT}/tests.status') == ['0'] else 'FAIL'
 
+# Side-by-side timing (speed stage). Reported, not compared: only the ratios are meaningful.
+if exists('speed.commits'):
+    notes['speed_commits'] = lines(f'{OUT}/speed.commits')
+for name in ('speed-zsh-main', 'speed-bash'):
+    if exists(name + '.json'):
+        with open(f'{OUT}/{name}.json') as h:
+            speed = json.load(h)
+        notes[name.replace('-', '_')] = {k: speed[k] for k in (
+            'wall_seconds_a', 'wall_seconds_b', 'wall_ratio', 'cpu_ratio', 'peak_mb_a', 'peak_mb_b',
+            'files_compared')}
+
 with open(f'{HERE}/baseline.json') as h:
     baseline = json.load(h)
 rows, ok = [], True

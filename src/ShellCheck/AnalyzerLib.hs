@@ -98,6 +98,16 @@ data Parameters = Parameters {
     -- Whether this zsh script turns on shwordsplit, globsubst or ksharrays,
     -- or emulates sh, ksh or csh, outside functions and subshells.
     hasZshShCompatibility :: Bool,
+    -- Whether this zsh script turns on ksharrays, or emulates sh or ksh, so
+    -- that $array is only its first element.
+    hasZshKshArrays :: Bool,
+    -- Whether this zsh script turns on globsubst, or emulates sh, ksh or csh,
+    -- so that the result of an expansion can be a pattern.
+    hasZshGlobSubst :: Bool,
+    -- Whether zsh's EXTENDED_GLOB syntax, like (#q) glob qualifiers, works:
+    -- the script sets the option, or it has no #! line and so is a sourced
+    -- file or completion function, which usually gets it from the caller.
+    hasZshExtendedGlob :: Bool,
     -- Whether this is zsh with MULTIOS on, so that `cmd > file | cmd2`
     -- writes to both.
     hasZshMultios :: Bool,
@@ -263,6 +273,12 @@ makeParameters spec = params
                 _ -> False,
         hasZshShCompatibility =
             shellType params == Zsh && containsZshShCompatibility root,
+        hasZshKshArrays =
+            shellType params == Zsh && containsZshOption ["ksharrays"] ["sh", "ksh"] root,
+        hasZshGlobSubst =
+            shellType params == Zsh && containsZshOption ["globsubst"] ["sh", "ksh", "csh"] root,
+        hasZshExtendedGlob =
+            shellType params == Zsh && (not (hasShebang root) || setsZshOptionAnywhere "extendedglob" root),
         hasZshMultios =
             shellType params == Zsh && not (containsZshMultiosOff root),
         shellTypeSpecified = isJust (asShellType spec) || isJust (asFallbackShell spec),
@@ -311,23 +327,29 @@ prop_zshOptionChanges2 = zshOptionChanges' "set -eo pipefail -y; set +o noglobsu
 prop_zshOptionChanges3 = zshOptionChanges' "emulate -L zsh -o shwordsplit; emulate rksh; emulate bash"
     == [ZshEmulate "zsh", ZshSetOption "shwordsplit", ZshEmulate "ksh", ZshEmulate "sh"]
 prop_zshOptionChanges4 = null $ zshOptionChanges' "set -- -y \"$@\"; set -A opts -y; set foo -y; emulate -l sh; emulate sh -c 'true'"
-prop_zshOptionChanges5 = null $ zshOptionChanges' "(setopt shwordsplit); x=$(setopt globsubst); setopt ksharrays &; setopt shwordsplit | cat; f() { setopt shwordsplit; }; () { emulate sh; }"
+prop_zshOptionChanges5 = null $ zshOptionChanges' "(setopt shwordsplit); x=$(setopt globsubst); setopt ksharrays &; setopt shwordsplit | cat; f() { emulate -L sh; setopt shwordsplit; }; g() { (( x )) && setopt ksharrays; }; () { setopt localoptions globsubst; }"
 prop_zshOptionChanges6 = zshOptionChanges' "true | setopt shwordsplit; options[ksh_arrays]=on; options+=(globsubst off multios on)"
     == [ZshSetOption "shwordsplit", ZshSetOption "ksharrays", ZshUnsetOption "globsubst", ZshSetOption "multios"]
 prop_zshOptionChanges7 = (zshOptionChanges . fromJust . prRoot $ pScript "#!/bin/zsh -y\ntrue")
     == [ZshSetOption "shwordsplit"]
+prop_zshOptionChanges8 = zshOptionChanges' "init() { setopt ksharrays; }; () { emulate sh; }"
+    == [ZshSetOption "ksharrays", ZshEmulate "sh"]
+prop_zshOptionChanges9 = (zshOptionChanges . fromJust . prRoot $ pScript "#!/usr/bin/zsh --ksh-arrays --no-sh-word-split\ntrue")
+    == [ZshSetOption "ksharrays", ZshUnsetOption "shwordsplit"]
 zshOptionChanges' = zshOptionChanges . fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
 
--- The option changes outside functions and subshells, where they last for the
--- rest of the script. Inside functions, options are usually local (`emulate
--- -L`, `setopt localoptions`) or restore the caller's settings, as in
+-- The option changes that last for the rest of the script: the ones outside
+-- functions and subshells, and the unconditional ones in a function that
+-- doesn't make its options local with `emulate -L` or `setopt localoptions`,
+-- as in `init() { setopt ksharrays; }`. A conditional change in a function is
+-- left out, since it usually restores the caller's setting, as in
 -- `(( was_set )) && setopt ksh_arrays`.
-zshOptionChanges root = shebangChanges ++ concatMap changes (topLevel root)
+zshOptionChanges root = shebangChanges ++ concatMap zshCommandOptionChanges (topLevel root)
   where
     topLevel t =
         case t of
-            T_Function {} -> []
-            T_AnonymousFunction {} -> []
+            T_Function _ _ _ _ body -> functionLevel body
+            T_AnonymousFunction _ _ body -> functionLevel body
             T_Subshell {} -> []
             T_DollarExpansion {} -> []
             T_Backticked {} -> []
@@ -339,78 +361,76 @@ zshOptionChanges root = shebangChanges ++ concatMap changes (topLevel root)
             T_Pipeline _ _ cmds@(_:_:_) -> t : topLevel (last cmds)
             OuterToken _ inner -> t : concatMap topLevel (foldr (:) [] inner)
 
+    functionLevel body =
+        let commands = unconditional body
+        in if any makesLocal commands then [] else commands
+    unconditional t =
+        case t of
+            T_BraceGroup _ list -> concatMap unconditional list
+            T_Annotation _ _ inner -> unconditional inner
+            T_Pipeline _ _ [command] -> unconditional command
+            T_Redirecting _ _ command -> unconditional command
+            T_SimpleCommand {} -> [t]
+            _ -> []
+    makesLocal t =
+        ZshSetOption "localoptions" `elem` zshCommandOptionChanges t
+        || getCommandName t == Just "emulate"
+            && any (\w -> take 1 w == "-" && 'L' `elem` w) (map (fromMaybe "" . getLiteralString) $ arguments t)
+
     shebangChanges =
         case root of
-            T_Annotation _ _ (T_Script _ (T_Literal _ shebang) _) -> fromShebang shebang
-            T_Script _ (T_Literal _ shebang) _ -> fromShebang shebang
+            T_Annotation _ _ (T_Script _ (T_Literal _ shebang) _) -> zshShebangOptionChanges shebang
+            T_Script _ (T_Literal _ shebang) _ -> zshShebangOptionChanges shebang
             _ -> []
-    -- #!/bin/zsh -y or #!/usr/bin/env zsh -y
-    fromShebang shebang =
-        case words shebang of
-            _ : rest -> flagChanges True $ dropWhile (\w -> "zsh" `isSuffixOf` w || "-S" == w) rest
-            [] -> []
 
-    changes t =
-        case t of
-            T_SimpleCommand {} -> fromMaybe [] $ do
-                name <- getCommandName t
-                let args = map (fromMaybe "" . getLiteralString) $ arguments t
-                return $ case name of
-                    "setopt" -> setoptChanges True args
-                    "unsetopt" -> setoptChanges False args
-                    "set" -> flagChanges True args
-                    "emulate" -> emulateChanges args
-                    _ -> []
-            -- options[shwordsplit]=on
-            T_Assignment _ _ "options" [index] value -> maybeToList $ do
-                option <- getLiteralString index
-                setting <- getLiteralString value
-                optionSetting option setting
-            -- options+=(shwordsplit on)
-            T_Assignment _ _ "options" [] (T_Array _ elements) ->
-                pairs $ map (fromMaybe "" . getLiteralString) elements
-            _ -> []
+-- #!/bin/zsh -y, #!/usr/bin/env zsh -y, or a long option like
+-- #!/usr/bin/zsh --ksh-arrays, where zsh ignores - and _ in the name
+zshShebangOptionChanges shebang =
+    case words shebang of
+        _ : rest -> flags $ dropWhile (\w -> "zsh" `isSuffixOf` w || "-S" == w) rest
+        [] -> []
+  where
+    flags ws =
+        case ws of
+            w : more | Just name@(_:_) <- stripPrefix "--" w ->
+                maybeToList (zshOptionChange True (filter (/= '-') name)) ++ flags more
+            _ -> zshFlagChanges True ws
+
+-- The option changes made by one command: setopt, unsetopt, set, emulate or
+-- an assignment to the options array
+zshCommandOptionChanges t =
+    case t of
+        T_SimpleCommand {} -> fromMaybe [] $ do
+            name <- getCommandName t
+            let args = map (fromMaybe "" . getLiteralString) $ arguments t
+            return $ case name of
+                "setopt" -> setoptChanges True args
+                "unsetopt" -> setoptChanges False args
+                "set" -> zshFlagChanges True args
+                "emulate" -> emulateChanges args
+                _ -> []
+        -- options[shwordsplit]=on
+        T_Assignment _ _ "options" [index] value -> maybeToList $ do
+            option <- getLiteralString index
+            setting <- getLiteralString value
+            optionSetting option setting
+        -- options+=(shwordsplit on)
+        T_Assignment _ _ "options" [] (T_Array _ elements) ->
+            pairs $ map (fromMaybe "" . getLiteralString) elements
+        _ -> []
+  where
     pairs (option:setting:rest) = maybeToList (optionSetting option setting) ++ pairs rest
     pairs _ = []
     optionSetting option setting =
         case setting of
-            "on" -> optionChange True option
-            "off" -> optionChange False option
+            "on" -> zshOptionChange True option
+            "off" -> zshOptionChange False option
             _ -> Nothing
-
-    -- The leading flag words of set and setopt: -y, +y, -o name, +o name and
-    -- clusters like -eo name. Stops at --, -, -A (an array assignment) or the
-    -- first other word, since set's other words are positional parameters.
-    flagChanges on args =
-        case args of
-            (w@(c:letters@(_:_)):rest) | c `elem` "-+" && w /= "--" ->
-                let turnOn = (c == '-') == on
-                    letterChanges = [change turnOn "shwordsplit" | 'y' <- letters]
-                in case () of
-                    _ | 'A' `elem` letters -> letterChanges
-                    _ | 'o' `elem` letters ->
-                        case rest of
-                            name:more -> letterChanges ++ maybeToList (optionChange turnOn name) ++ flagChanges on more
-                            [] -> letterChanges
-                    _ -> letterChanges ++ flagChanges on rest
-            _ -> []
     -- setopt and unsetopt: flags, then option names. With -m the names are patterns.
     setoptChanges on args =
         let (flags, names) = span (\w -> take 1 w `elem` ["-", "+"]) args
-        in flagChanges on flags ++
-            if any ('m' `elem`) flags then [] else mapMaybe (optionChange on) names
-    -- A name can have "no" in front to mean the opposite, as in noshwordsplit,
-    -- though some options start with no themselves, like nomatch
-    optionChange on rawName =
-        let name = map toLower $ filter (/= '_') rawName in
-        case stripPrefix "no" name of
-            _ | null name -> Nothing
-            _ | name `elem` knownOptions -> Just $ change on name
-            Just rest | rest `elem` knownOptions -> Just $ change (not on) rest
-            _ -> Just $ change on name
-    knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios"]
-    change on name = if on then ZshSetOption name else ZshUnsetOption name
-
+        in zshFlagChanges on flags ++
+            if any ('m' `elem`) flags then [] else mapMaybe (zshOptionChange on) names
     -- emulate [-lLR] [mode [flags...]]: zsh goes by the first letter after
     -- any r, so `emulate bash` and `emulate rksh` count. With -l it only
     -- lists options, and `emulate sh -c cmd` only applies to that command.
@@ -419,7 +439,7 @@ zshOptionChanges root = shebangChanges ++ concatMap changes (topLevel root)
         in if any ('l' `elem`) leading then [] else
             case rest of
                 mode:flags | "-c" `notElem` flags ->
-                    maybeToList (emulation mode) ++ flagChanges True flags
+                    maybeToList (emulation mode) ++ zshFlagChanges True flags
                 _ -> []
     emulation mode =
         case dropWhile (== 'r') (map toLower mode) of
@@ -428,6 +448,53 @@ zshOptionChanges root = shebangChanges ++ concatMap changes (topLevel root)
             'c':_ -> Just $ ZshEmulate "csh"
             'z':_ -> Just $ ZshEmulate "zsh"
             _ -> Nothing
+
+-- The leading flag words of set and setopt: -y, +y, -o name, +o name and
+-- clusters like -eo name. Stops at --, -, -A (an array assignment) or the
+-- first other word, since set's other words are positional parameters.
+zshFlagChanges on args =
+    case args of
+        (w@(c:letters@(_:_)):rest) | c `elem` "-+" && w /= "--" ->
+            let turnOn = (c == '-') == on
+                letterChanges = [zshChange turnOn "shwordsplit" | 'y' <- letters]
+            in case () of
+                _ | 'A' `elem` letters -> letterChanges
+                _ | 'o' `elem` letters ->
+                    case rest of
+                        name:more -> letterChanges ++ maybeToList (zshOptionChange turnOn name) ++ zshFlagChanges on more
+                        [] -> letterChanges
+                _ -> letterChanges ++ zshFlagChanges on rest
+        _ -> []
+
+-- A name can have "no" in front to mean the opposite, as in noshwordsplit,
+-- though some options start with no themselves, like nomatch
+zshOptionChange on rawName =
+    let name = map toLower $ filter (/= '_') rawName in
+    case stripPrefix "no" name of
+        _ | null name -> Nothing
+        _ | name `elem` knownOptions -> Just $ zshChange on name
+        Just rest | rest `elem` knownOptions -> Just $ zshChange (not on) rest
+        _ -> Just $ zshChange on name
+  where
+    knownOptions = ["shwordsplit", "globsubst", "ksharrays", "multios", "extendedglob", "localoptions"]
+
+zshChange on name = if on then ZshSetOption name else ZshUnsetOption name
+
+-- zsh: whether the script turns an option on anywhere, also locally in a
+-- function, as in `setopt localoptions extendedglob`
+prop_setsZshOptionAnywhere1 = setsZshOptionAnywhere "extendedglob" (root "f() { emulate -L zsh -o extendedglob; }")
+    && setsZshOptionAnywhere "extendedglob" (root "g() { setopt localoptions EXTENDED_GLOB; }")
+    && not (setsZshOptionAnywhere "extendedglob" (root "setopt ksharrays; unsetopt extendedglob"))
+  where root = fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
+setsZshOptionAnywhere option root =
+    ZshSetOption option `elem` execWriter (doAnalysis (tell . zshCommandOptionChanges) root)
+
+-- Whether the script starts with a #! line
+hasShebang root =
+    case root of
+        T_Annotation _ _ (T_Script _ (T_Literal _ shebang) _) -> not (null shebang)
+        T_Script _ (T_Literal _ shebang) _ -> not (null shebang)
+        _ -> False
 
 -- zsh: does the script turn on an option that makes unquoted expansions act
 -- like in sh or ksh, as in `setopt shwordsplit` or `emulate sh`?
@@ -449,6 +516,22 @@ containsZshShCompatibility root = any turnsOn $ zshOptionChanges root
         case c of
             ZshSetOption o -> o `elem` ["shwordsplit", "globsubst", "ksharrays"]
             ZshEmulate e -> e `elem` ["sh", "ksh", "csh"]
+            ZshUnsetOption _ -> False
+
+-- Whether one of these options is turned on, or one of these shells emulated,
+-- for the rest of the script
+prop_containsZshOption1 = containsZshOption ["ksharrays"] ["sh", "ksh"] (root "setopt ksh_arrays")
+    && not (containsZshOption ["ksharrays"] ["sh", "ksh"] (root "setopt shwordsplit globsubst"))
+  where root = fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
+prop_containsZshOption2 = containsZshOption ["globsubst"] ["sh", "ksh", "csh"] (root "emulate csh")
+    && not (containsZshOption ["globsubst"] ["sh", "ksh", "csh"] (root "setopt ksharrays; unsetopt globsubst"))
+  where root = fromJust . prRoot . pScript . ("#!/bin/zsh\n" ++)
+containsZshOption options emulations root = any turnsOn $ zshOptionChanges root
+  where
+    turnsOn c =
+        case c of
+            ZshSetOption o -> o `elem` options
+            ZshEmulate e -> e `elem` emulations
             ZshUnsetOption _ -> False
 
 -- zsh's MULTIOS sends output to all the redirections of an fd, and a pipe.
@@ -1062,6 +1145,8 @@ prop_zshCompletionArrayNames4 = zshReferencedNames "#!/bin/zsh\ncompadd -Qa - li
 prop_zshCompletionArrayNames5 = zshReferencedNames "#!/bin/zsh\n_wanted -C x -V tag expl 'd' compadd a\n_requested tag; _description -J tag out 'd'" == ["expl", "out"]
 prop_zshCompletionArrayNames6 = zshReferencedNames "#!/bin/zsh\nnoglob _arguments '($outputs)-j[x]' '*:a:compadd -k assoc' \"$plain\"" == ["outputs", "assoc"]
 prop_zshCompletionArrayNames7 = zshReferencedNames "#!/bin/zsh\necho '$literal compadd -a nope'" == []
+prop_zshCompletionArrayNames8 = zshReferencedNames "#!/bin/zsh\n_alternative -C ctx -O seq 'a:b:c'; _arguments -s -O opts '1:x'" == ["seq", "opts"]
+prop_zshCompletionArrayNames9 = zshReferencedNames "#!/bin/zsh\n_arguments '-Block_Size:number:' '-Old_Type' -O nope" == []
 zshCompletionArrayNames t =
     case t of
         T_SimpleCommand _ _ ws ->
@@ -1071,10 +1156,12 @@ zshCompletionArrayNames t =
                         c : args | c `elem` zshLabelHelpers -> take 1 . drop 1 $ skipZshLabelOptions id args
                         _ -> []
             in filter isName $ fromHelper ++
-                case dropWhile (`notElem` ["compadd", "_describe", "_values"]) (map literal ws) of
+                case dropWhile (`notElem` ["compadd", "_describe", "_values", "_alternative", "_arguments"]) (map literal ws) of
                     "compadd" : args -> compadd False args
                     "_describe" : args -> describe args
                     "_values" : args -> values args
+                    "_alternative" : args -> optionO "" ["-C"] args
+                    "_arguments" : args -> optionO "nswWCRS" ["-A", "-M"] args
                     _ -> []
         _ -> []
   where
@@ -1108,6 +1195,16 @@ zshCompletionArrayNames t =
             ('-':'O':name@(_:_)) : _ -> [name]
             flag : _ : rest | flag `elem` ["-s", "-S"] -> values rest
             ('-':_) : rest -> values rest
+            _ -> []
+
+    -- _alternative -O name and _arguments -O name: an array of arguments
+    -- passed on to the actions. Only the leading options are read, since a
+    -- spec can start with a dash too, as in '-Old_Type'.
+    optionO flags withValue args =
+        case args of
+            "-O" : name : _ -> [name]
+            flag : _ : rest | flag `elem` withValue -> optionO flags withValue rest
+            ('-':letters@(_:_)) : rest | all (`elem` flags) letters -> optionO flags withValue rest
             _ -> []
 
 zshPrecommandModifiers = ["noglob", "builtin", "nocorrect", "-"]

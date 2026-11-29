@@ -106,6 +106,12 @@ library
     other-modules:
       Paths_ShellCheck
     default-language: Haskell2010
+    -- The parser and the checks are written for any monad; the program picks
+    -- one. With all unfoldings exposed, GHC can specialise them for it.
+    -- Measured with GHC 9.6: about 25% less time on the zsh and bash corpora,
+    -- with byte-identical output.
+    if impl(ghc >= 8.2)
+      ghc-options: -fexpose-all-unfoldings -fspecialise-aggressively
 
 executable shellcheck
     if impl(ghc < 8.0)
@@ -130,6 +136,14 @@ executable shellcheck
       ShellCheck
     default-language: Haskell2010
     main-is: shellcheck.hs
+    -- Measured with GHC 9.6 on Linux: each run waited for the next 10 ms tick of the
+    -- runtime clock before exiting, about 6 ms per run on average. The command line
+    -- program uses no timers or threads of its own, so the clock is turned off.
+    -- A profiling build needs +RTS -V0.01 to take time samples.
+    ghc-options: -with-rtsopts=-V0
+    -- See the library: specialise the library's code for this program.
+    if impl(ghc >= 8.2)
+      ghc-options: -fexpose-all-unfoldings -fspecialise-aggressively
 
 executable shellcheck-dev
     if flag(dev-mode)
