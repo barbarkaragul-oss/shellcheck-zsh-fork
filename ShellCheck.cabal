@@ -130,6 +130,11 @@ executable shellcheck
       ShellCheck
     default-language: Haskell2010
     main-is: shellcheck.hs
+    -- Measured with GHC 9.6 on Linux: each run waited for the next 10 ms tick of the
+    -- runtime clock before exiting, about 6 ms per run on average. The command line
+    -- program uses no timers or threads of its own, so the clock is turned off.
+    -- A profiling build needs +RTS -V0.01 to take time samples.
+    ghc-options: -with-rtsopts=-V0
 
 executable shellcheck-dev
     if flag(dev-mode)

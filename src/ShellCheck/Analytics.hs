@@ -2994,14 +2994,18 @@ checkUnassignedReferences' includeGlobals params t = warnings
     tally _ = return ()
 
     unassigned = Map.toList $ Map.difference (Map.difference readMap writeMap) defaultAssigned
-    writtenVars = filter isVariableName $ Map.keys writeMap
+    writtenVars = [(x, length x) | x <- Map.keys writeMap, isVariableName x]
 
     getBestMatch var = do
         (match, score) <- listToMaybe best
         guard $ goodMatch var match score
         return match
       where
-        matches = map (\x -> (x, match var x)) writtenVars
+        -- goodMatch accepts at most two edits, and the edit distance is at least the
+        -- difference in length, so longer or shorter names can never be the answer.
+        -- Skipping them saves most of the work in files with many variables.
+        len = length var
+        matches = [(x, match var x) | (x, lx) <- writtenVars, abs (lx - len) <= 2]
         best = sortBy (comparing snd) matches
         goodMatch var match score =
             let l = length match in
