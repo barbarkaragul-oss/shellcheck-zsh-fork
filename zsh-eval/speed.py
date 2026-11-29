@@ -87,6 +87,8 @@ def ab(name, bin_a, args_a, bin_b, args_b, corpus, listfile):
     }
     with open(out_json, 'w') as h:
         json.dump(summary, h, indent=2)
+    os.close(null_r)
+    os.close(null_w)
     print(f'{os.path.basename(name)}: wall {summary["wall_seconds_a"]} s -> {summary["wall_seconds_b"]} s '
           f'(B/A {summary["wall_ratio"]}), cpu B/A {summary["cpu_ratio"]}, '
           f'{summary["files_compared"]} of {summary["files"]} files compared')
