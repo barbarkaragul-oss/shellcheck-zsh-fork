@@ -7,6 +7,7 @@ zsh-eval/run.sh                 # everything (needs Docker, git, python3, networ
 zsh-eval/run.sh zsh report      # only some stages
 python3 -I zsh-eval/report.py WORKDIR 123        # also write a random sample (seed 123)
 zsh-eval/run.sh ztst            # compare with `zsh -n` (needs zsh here, and a built candidate)
+zsh-eval/run.sh reference speed report   # speed, side by side (REF=commit to compare with)
 ```
 
 | file | purpose |
@@ -18,10 +19,17 @@ zsh-eval/run.sh ztst            # compare with `zsh -n` (needs zsh here, and a b
 | `known-findings.tsv` | real findings that must keep being reported |
 | `report.py`, `baseline.json` | summary, compared with the recorded numbers |
 | `ztst.py` | every code chunk of zsh's own tests, `zsh -n` against the candidate; writes `out/ztst.tsv` and `out/ztst.json` |
+| `speed.py` | the candidate against the `REF` build on the main zsh corpus, and against upstream on a fixed sample of 1,500 bash/sh files; writes `out/speed-*.tsv` and `out/speed-*.json` |
 
 Results land in `$WORK/out/summary.md`. The exit status is 0 only when every
 measure equals the baseline. Change `baseline.json` deliberately, together with
 the change that moves a number. Run times are reported but not compared.
+
+Absolute times on one machine move with its load, so speed is judged side by
+side: `speed.py` checks each file in its own process, as `scan.sh` does, and
+the two builds take turns file by file. Only the ratios are meaningful. The
+speed stage runs outside Docker, and the heaviest zsh files need about 1.5 GB
+of memory.
 
 Not measured here: how often a warning is right. That is judged by hand on a
 fresh random sample.
